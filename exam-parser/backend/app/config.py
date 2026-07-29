@@ -11,6 +11,9 @@ LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat")
 LLM_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1")
 
+# Reasoner model for hard problems (自动升级)
+LLM_REASONER_MODEL = os.getenv("LLM_REASONER_MODEL", "deepseek-reasoner")
+
 # VLM for diagram-heavy problems
 VLM_PROVIDER = os.getenv("VLM_PROVIDER", "alibaba")
 VLM_MODEL = os.getenv("VLM_MODEL", "qwen-vl-max")

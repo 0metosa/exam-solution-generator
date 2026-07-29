@@ -1,6 +1,7 @@
 """LaTeX template and PDF compilation service."""
 
 import os
+import shutil
 import subprocess
 import tempfile
 import uuid
@@ -13,13 +14,14 @@ LATEX_TEMPLATE = r"""\documentclass[12pt,a4paper]{ctexart}
 \usepackage{geometry}
 \usepackage{enumitem}
 \usepackage{xcolor}
+\usepackage{graphicx}
 \usepackage{tcolorbox}
 \tcbuselibrary{breakable,skins}
 
 \geometry{margin=2.5cm}
 \pagestyle{plain}
 
-% Gray-background boxes for answer/analysis/detail
+% Gray-background boxes
 \newtcolorbox{graybox}{
   colback=black!8!white,
   colframe=black!30!white,
@@ -29,13 +31,6 @@ LATEX_TEMPLATE = r"""\documentclass[12pt,a4paper]{ctexart}
   before skip=8pt, after skip=8pt,
   breakable
 }
-
-% Problem text (no background, just larger)
-\newenvironment{problemblock}
-  {\begin{quote}\bfseries\large}
-  {\end{quote}\vspace{0.3cm}}
-
-\newcommand{\problemtitle}[1]{\section*{第 #1 题}}
 
 \begin{document}
 
@@ -47,11 +42,11 @@ PROBLEMS_CONTENT
 """
 
 PROBLEM_TEMPLATE = r"""
-\problemtitle{NUMBER}
-
-\begin{problemblock}
-PROBLEM_TEXT
-\end{problemblock}
+% === 题目 IMAGE_PATH ===
+\begin{center}
+\includegraphics[width=0.92\linewidth,keepaspectratio]{IMAGE_PATH}
+\end{center}
+\vspace{0.3cm}
 
 \begin{graybox}
 \textbf{【答案】} ANSWER_TEXT
@@ -67,36 +62,63 @@ PROBLEM_TEXT
 SOLUTION_TEXT
 \end{graybox}
 
-\vspace{0.3cm}
+\vspace{0.5cm}
 \hrule
+\vspace{0.3cm}
 """
+
+
+def _copy_image_to_output(image_path: str, output_dir: str) -> str:
+    """Copy image to output dir and return path for LaTeX (forward slashes)."""
+    output_dir = Path(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    src = Path(image_path)
+    safe_name = f"img_{uuid.uuid4().hex[:8]}{src.suffix}"
+    dst = output_dir / safe_name
+    if not dst.exists():
+        shutil.copy2(image_path, dst)
+    # Return filename only — XeLaTeX looks relative to .tex file
+    return safe_name
 
 
 def generate_latex(
     problems: list[dict],
     title: str = "试卷解析",
     subject: str = "",
+    output_dir: str = "data/outputs",
 ) -> str:
-    """Generate LaTeX document from solved problems."""
+    """Generate LaTeX document from solved problems.
+
+    Each problem dict should have:
+    - image_path: path to the original problem image
+    - answer: concise answer text
+    - analysis: analysis overview
+    - solution: detailed solution steps
+    """
     paper_title = f"高中{subject} · {title}" if subject else title
+    out_dir = Path(output_dir)
 
     problem_blocks = []
-    for i, p in enumerate(problems, 1):
-        problem_text = _escape_latex(p.get("problem_text", ""))
+    for p in problems:
         answer_text = _escape_latex(p.get("answer", ""))
         analysis_text = _escape_latex(p.get("analysis", ""))
         solution_text = _escape_latex(p.get("solution", ""))
 
-        block = PROBLEM_TEMPLATE.replace("NUMBER", str(i))
-        block = block.replace("PROBLEM_TEXT", problem_text)
+        # Copy image to output dir for LaTeX access
+        image_path = p.get("image_path", "")
+        if image_path and os.path.exists(image_path):
+            tex_img_path = _copy_image_to_output(image_path, output_dir)
+        else:
+            tex_img_path = ""
+
+        block = PROBLEM_TEMPLATE.replace("IMAGE_PATH", tex_img_path)
         block = block.replace("ANSWER_TEXT", answer_text)
         block = block.replace("ANALYSIS_TEXT", analysis_text)
         block = block.replace("SOLUTION_TEXT", solution_text)
         problem_blocks.append(block)
 
-    doc = LATEX_TEMPLATE.replace("PAPER_TITLE", paper_title)
     title_line = f"\\begin{{center}}{{\\LARGE\\bfseries {paper_title}}}\\end{{center}}\\vspace{{0.5cm}}" if title else ""
-    doc = doc.replace("TITLE_LINE", title_line)
+    doc = LATEX_TEMPLATE.replace("TITLE_LINE", title_line)
     doc = doc.replace("PROBLEMS_CONTENT", "\n".join(problem_blocks))
     return doc
 
@@ -110,7 +132,6 @@ def compile_pdf(latex_source: str, output_dir: str) -> str:
     tex_path = output_dir / f"output_{job_id}.tex"
     tex_path.write_text(latex_source, encoding="utf-8")
 
-    # Ensure MiKTeX on PATH (Windows)
     import platform
     if platform.system() == "Windows":
         miktex_paths = [
@@ -163,7 +184,6 @@ def _escape_latex(text: str) -> str:
                 ("^", "\\textasciicircum{}"),
             ]:
                 part = part.replace(char, replacement)
-            # Protect LaTeX commands
             import re as _re
             protected = {}
             counter = [0]
@@ -182,7 +202,6 @@ def _escape_latex(text: str) -> str:
 
 
 def check_latex_available() -> bool:
-    """Check if xelatex is installed."""
     try:
         subprocess.run(["xelatex", "--version"], capture_output=True, timeout=5)
         return True

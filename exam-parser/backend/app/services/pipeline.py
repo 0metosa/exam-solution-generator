@@ -3,9 +3,10 @@
 import re
 
 from backend.app.services.mineru_service import extract_text
-from backend.app.services.search_service import search_web, build_search_queries
-from backend.app.services.llm_service import solve_problem, analyze_diagram
+from backend.app.services.search_service import search_all, build_search_queries
+from backend.app.services.llm_service import solve_problem, analyze_diagram, is_hard_problem
 from backend.app.services.latex_service import generate_latex, compile_pdf
+from backend.app.services.kb_service import search_kb, format_kb_reference
 
 
 def process_single_problem(
@@ -45,43 +46,30 @@ def process_single_problem(
             "extraction_method": "failed",
         }
 
-    # Step 3: Search the web
-    queries = build_search_queries(problem_text, subject)
-    all_results = []
-    for q in queries:
-        results = search_web(q)
-        all_results.extend(results)
-        if len(all_results) >= 5:
-            break
+    # Step 3: Search knowledge base first (user's verified answers)
+    kb_matches = search_kb(problem_text, subject)
+    kb_reference = format_kb_reference(kb_matches)
 
-    # Step 4: LLM generates solution
+    # Step 4: Search the web (full text + educational sites)
+    queries = build_search_queries(problem_text, subject)
+    all_results = search_all(queries, total=8)
+
+    # Step 5: LLM generates solution (auto-upgrade to reasoner for hard problems)
+    use_reasoner = is_hard_problem(problem_text, subject)
     solution = solve_problem(
         problem_text=problem_text,
         search_results=all_results[:5],
+        kb_reference=kb_reference,
         subject=subject,
+        use_reasoner=use_reasoner,
     )
 
     # Parse LLM output into structured parts
     answer, analysis, steps, knowledge = _parse_solution(solution)
 
-    # Fix: extract answer from the end of 详解 to ensure consistency
-    # Only override if current answer is empty or doesn't have sub-questions
-    has_subquestions = bool(re.search(r'\(\d+\)', answer)) if answer else False
-    if not has_subquestions:
-        derived_answer = _extract_answer_from_steps(steps)
-        if derived_answer:
-            answer = derived_answer
-    else:
-        # For multi-part: always patch (3) from derivation to prevent hallucination
-        # Extract the conclusion paragraph(s) from the end of 详解
-        paragraphs = [p.strip() for p in steps.split('\n\n') if p.strip()]
-        conclusion = '\n'.join(paragraphs[-2:])  # last 2 paragraphs
-        idx3 = answer.find('(3)')
-        if idx3 >= 0 and conclusion:
-            answer = answer[:idx3] + '(3) ' + conclusion
-
     return {
         "problem_text": problem_text,
+        "image_path": image_path,
         "answer": answer,
         "analysis": analysis,
         "solution": steps,
@@ -89,6 +77,7 @@ def process_single_problem(
         "extraction_method": "mineru" if not is_diagram else "mineru+vlm",
         "has_formulas": extracted.get("has_formulas", False),
         "search_sources": len(all_results),
+        "kb_matches": len(kb_matches),
     }
 
 

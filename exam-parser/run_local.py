@@ -41,8 +41,9 @@ def run_server():
     print("="*60)
     print("🚀 高中题目解析生成器 v0.1")
     print(f"   LaTeX: {'✅ 可用' if check_latex_available() else '⚠️ 未安装（将生成 .tex 文件）'}")
-    print(f"   Redis: {'检查 .env 配置'}")
-    print(f"   LLM: deepseek-chat")
+    from backend.app.config import LLM_MODEL, VLM_MODEL
+    print(f"   解题: {LLM_MODEL}")
+    print(f"   提取: {VLM_MODEL}")
     print(f"   访问: http://localhost:8000")
     print("="*60)
     

@@ -107,7 +107,7 @@
         <div class="upload-zone" id="uploadZone">
             <div class="icon">📤</div>
             <div>拖拽题目截图到此处，或点击选择文件</div>
-            <div class="hint">支持 PNG、JPG 格式 · 可多选 · 每张图一道题</div>
+            <div class="hint">支持 PNG、JPG · 拖拽/点击/Ctrl+V 粘贴 · 可多次添加</div>
         </div>
         <input type="file" id="fileInput" multiple accept="image/*" style="display:none">
 
@@ -183,6 +183,54 @@ let selectedFiles = [];
 uploadZone.addEventListener('click', () => fileInput.click());
 uploadZone.addEventListener('dragover', e => { e.preventDefault(); uploadZone.classList.add('drag-over'); });
 uploadZone.addEventListener('dragleave', () => uploadZone.classList.remove('drag-over'));
+// Ctrl+V / paste support (works on both upload zone and anywhere)
+async function handlePaste(e) {
+    // Try synchronous clipboardData first (works for explicit Ctrl+V)
+    const items = e.clipboardData?.items;
+    if (items) {
+        const imageFiles = [];
+        for (const item of items) {
+            if (item.type.startsWith('image/')) {
+                const blob = item.getAsFile();
+                if (blob) {
+                    const ext = item.type.split('/')[1] || 'png';
+                    imageFiles.push(new File([blob], `paste-${Date.now()}.${ext}`, { type: item.type }));
+                }
+            }
+        }
+        if (imageFiles.length > 0) {
+            e.preventDefault();
+            handleFiles(imageFiles);
+            flashUploadZone();
+            return;
+        }
+    }
+    // Async fallback
+    try {
+        const clipboardItems = await navigator.clipboard.read();
+        const imageFiles = [];
+        for (const item of clipboardItems) {
+            for (const type of item.types) {
+                if (type.startsWith('image/')) {
+                    const blob = await item.getType(type);
+                    const ext = type.split('/')[1] || 'png';
+                    imageFiles.push(new File([blob], `paste-${Date.now()}.${ext}`, { type }));
+                    break;
+                }
+            }
+        }
+        if (imageFiles.length > 0) {
+            e?.preventDefault();
+            handleFiles(imageFiles);
+            flashUploadZone();
+        }
+    } catch (_) { /* clipboard read denied */ }
+}
+function flashUploadZone() {
+    uploadZone.classList.add('drag-over');
+    setTimeout(() => uploadZone.classList.remove('drag-over'), 500);
+}
+document.addEventListener('paste', handlePaste);
 uploadZone.addEventListener('drop', e => {
     e.preventDefault();
     uploadZone.classList.remove('drag-over');
@@ -191,10 +239,17 @@ uploadZone.addEventListener('drop', e => {
 fileInput.addEventListener('change', e => handleFiles(e.target.files));
 
 function handleFiles(files) {
-    selectedFiles = [...files].filter(f => f.type.startsWith('image/'));
-    if (selectedFiles.length === 0) {
+    const newFiles = [...files].filter(f => f.type.startsWith('image/'));
+    if (newFiles.length === 0) {
         uploadError.textContent = '请选择图片文件（PNG、JPG）';
         return;
+    }
+    // Append to existing files instead of replacing
+    const existingNames = new Set(selectedFiles.map(f => f.name));
+    for (const f of newFiles) {
+        if (!existingNames.has(f.name)) {
+            selectedFiles.push(f);
+        }
     }
     if (selectedFiles.length > 30) {
         uploadError.textContent = '单次最多上传 30 张图片';
