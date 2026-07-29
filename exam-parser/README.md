@@ -81,6 +81,16 @@ exam-parser/
 - MiKTeX
 - DeepSeek API Key + DashScope API Key
 
+## 🆚 差异化
+
+| 项目 | 能力 | 差距 |
+|------|------|------|
+| Photomath / 作业帮 | 拍照搜题 | 商业闭源，不生成风格化解析 PDF |
+| FrogGuaGuaGua/HighSchoolMathematics | LaTeX 题库 | 只有题，不会 AI 解题 |
+| DeepSeek-Math | 数学答案提取 | 能力组件，非产品 |
+| qba-js | 题库格式转换 | 只做解析，不生成答案 |
+| **本项目** | **截图→解题→PDF 全闭环** | **端到端 + 知识库学习 + 风格对齐** |
+
 ## 📄 License
 
 MIT
