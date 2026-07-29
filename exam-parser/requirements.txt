@@ -1,0 +1,25 @@
+# Core
+fastapi>=0.115
+uvicorn[standard]>=0.30
+python-multipart>=0.0.12
+
+# Async
+celery[redis]>=5.4
+redis>=5.0
+
+# Document processing
+magic-pdf>=1.3
+pymupdf>=1.24
+
+# AI / LLM
+openai>=1.50         # for DeepSeek, OpenAI, etc.
+
+# Search
+requests>=2.32
+
+# LaTeX (runtime validation)
+# TeX Live must be installed separately or via Docker
+
+# Dev
+python-dotenv>=1.0
+pytest>=8.0

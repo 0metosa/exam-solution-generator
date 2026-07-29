@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.env
+data/uploads/*
+data/outputs/*
+*.aux
+*.log
+*.out
+*.pdf
+!docs/
+.venv/

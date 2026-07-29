@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>高中题目解析生成器</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, "Microsoft YaHei", sans-serif;
+            background: #f5f5f5; color: #333;
+            min-height: 100vh;
+        }
+        .container { max-width: 720px; margin: 0 auto; padding: 2rem 1rem; }
+        header { text-align: center; margin-bottom: 2rem; }
+        header h1 { font-size: 1.6rem; color: #1a1a2e; }
+        header p { color: #666; margin-top: 0.3rem; font-size: 0.9rem; }
+
+        .card {
+            background: #fff; border-radius: 12px;
+            padding: 1.5rem; margin-bottom: 1rem;
+            box-shadow: 0 1px 3px rgba(0,0,0,.08);
+        }
+
+        /* Upload zone */
+        .upload-zone {
+            border: 2px dashed #ccc; border-radius: 10px;
+            padding: 2.5rem 1rem; text-align: center;
+            transition: all .2s; cursor: pointer;
+        }
+        .upload-zone:hover, .upload-zone.drag-over {
+            border-color: #4a6cf7; background: #f0f3ff;
+        }
+        .upload-zone .icon { font-size: 2.5rem; margin-bottom: 0.5rem; }
+        .upload-zone .hint { color: #999; font-size: 0.85rem; margin-top: 0.3rem; }
+
+        /* Options */
+        .options { display: flex; gap: 1rem; flex-wrap: wrap; }
+        .options label { font-size: 0.9rem; color: #555; }
+        .options select, .options input {
+            padding: 0.5rem 0.8rem; border: 1px solid #ddd;
+            border-radius: 6px; font-size: 0.9rem;
+        }
+
+        /* Preview */
+        .preview { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; }
+        .preview-item {
+            position: relative; width: 80px; height: 80px;
+            border-radius: 6px; overflow: hidden; border: 1px solid #eee;
+        }
+        .preview-item img { width: 100%; height: 100%; object-fit: cover; }
+        .preview-item .remove {
+            position: absolute; top: 2px; right: 2px;
+            background: rgba(0,0,0,.5); color: #fff; border: none;
+            width: 20px; height: 20px; border-radius: 50%;
+            font-size: 12px; cursor: pointer; line-height: 20px;
+        }
+
+        /* Buttons */
+        .btn {
+            display: inline-block; padding: 0.7rem 1.8rem;
+            border: none; border-radius: 8px; font-size: 1rem;
+            cursor: pointer; transition: all .2s;
+        }
+        .btn-primary {
+            background: #4a6cf7; color: #fff; width: 100%;
+        }
+        .btn-primary:hover { background: #3b5de7; }
+        .btn-primary:disabled { background: #b0b8d1; cursor: not-allowed; }
+
+        /* Progress */
+        .progress-section { display: none; }
+        .progress-section.active { display: block; }
+        .progress-bar-outer {
+            height: 8px; background: #e9ecef; border-radius: 4px;
+            margin: 1rem 0; overflow: hidden;
+        }
+        .progress-bar-inner {
+            height: 100%; background: #4a6cf7; border-radius: 4px;
+            width: 0%; transition: width .3s;
+        }
+        .status-text { font-size: 0.9rem; color: #666; text-align: center; }
+
+        /* Result */
+        .result-section { display: none; }
+        .result-section.active { display: block; }
+        .download-link {
+            display: block; text-align: center; padding: 1rem;
+            background: #e8f5e9; border-radius: 8px; color: #2e7d32;
+            text-decoration: none; font-weight: 600;
+        }
+
+        .error-msg { color: #d32f2f; font-size: 0.85rem; margin-top: 0.5rem; }
+
+        footer { text-align: center; color: #aaa; font-size: 0.8rem; margin-top: 2rem; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <header>
+        <h1>📝 高中题目解析生成器</h1>
+        <p>上传题目截图 → AI 自动生成带解析的 PDF</p>
+    </header>
+
+    <!-- Upload Card -->
+    <div class="card" id="uploadCard">
+        <div class="upload-zone" id="uploadZone">
+            <div class="icon">📤</div>
+            <div>拖拽题目截图到此处，或点击选择文件</div>
+            <div class="hint">支持 PNG、JPG 格式 · 可多选 · 每张图一道题</div>
+        </div>
+        <input type="file" id="fileInput" multiple accept="image/*" style="display:none">
+
+        <div class="preview" id="preview"></div>
+
+        <div class="options" style="margin-top:1rem">
+            <label>
+                科目：
+                <select id="subject">
+                    <option value="">自动识别</option>
+                    <option value="数学">数学</option>
+                    <option value="物理">物理</option>
+                    <option value="化学">化学</option>
+                    <option value="生物">生物</option>
+                    <option value="语文">语文</option>
+                    <option value="英语">英语</option>
+                    <option value="历史">历史</option>
+                    <option value="地理">地理</option>
+                    <option value="政治">政治</option>
+                </select>
+            </label>
+            <label>
+                标题：
+                <input type="text" id="titleInput" placeholder="试卷解析" value="试卷解析">
+            </label>
+        </div>
+
+        <button class="btn btn-primary" id="submitBtn" style="margin-top:1rem" disabled>
+            开始生成解析
+        </button>
+        <div class="error-msg" id="uploadError"></div>
+    </div>
+
+    <!-- Progress Card -->
+    <div class="card progress-section" id="progressCard">
+        <h3>处理中...</h3>
+        <div class="progress-bar-outer">
+            <div class="progress-bar-inner" id="progressBar"></div>
+        </div>
+        <div class="status-text" id="statusText">准备中...</div>
+    </div>
+
+    <!-- Result Card -->
+    <div class="card result-section" id="resultCard">
+        <h3>✅ 解析完成！</h3>
+        <a class="download-link" id="downloadLink" href="#" download>
+            📥 下载 PDF 解析文档
+        </a>
+        <button class="btn btn-primary" id="resetBtn" style="margin-top:1rem">
+            处理下一份试卷
+        </button>
+    </div>
+
+    <footer>高中题目解析生成器 v0.1 · 解析由 AI 生成，仅供参考</footer>
+</div>
+
+<script>
+const uploadZone = document.getElementById('uploadZone');
+const fileInput = document.getElementById('fileInput');
+const preview = document.getElementById('preview');
+const submitBtn = document.getElementById('submitBtn');
+const uploadCard = document.getElementById('uploadCard');
+const progressCard = document.getElementById('progressCard');
+const resultCard = document.getElementById('resultCard');
+const progressBar = document.getElementById('progressBar');
+const statusText = document.getElementById('statusText');
+const downloadLink = document.getElementById('downloadLink');
+const uploadError = document.getElementById('uploadError');
+const resetBtn = document.getElementById('resetBtn');
+
+let selectedFiles = [];
+
+uploadZone.addEventListener('click', () => fileInput.click());
+uploadZone.addEventListener('dragover', e => { e.preventDefault(); uploadZone.classList.add('drag-over'); });
+uploadZone.addEventListener('dragleave', () => uploadZone.classList.remove('drag-over'));
+uploadZone.addEventListener('drop', e => {
+    e.preventDefault();
+    uploadZone.classList.remove('drag-over');
+    handleFiles(e.dataTransfer.files);
+});
+fileInput.addEventListener('change', e => handleFiles(e.target.files));
+
+function handleFiles(files) {
+    selectedFiles = [...files].filter(f => f.type.startsWith('image/'));
+    if (selectedFiles.length === 0) {
+        uploadError.textContent = '请选择图片文件（PNG、JPG）';
+        return;
+    }
+    if (selectedFiles.length > 30) {
+        uploadError.textContent = '单次最多上传 30 张图片';
+        selectedFiles = selectedFiles.slice(0, 30);
+    }
+    uploadError.textContent = '';
+    renderPreview();
+    submitBtn.disabled = false;
+    submitBtn.textContent = `开始生成解析（${selectedFiles.length} 道题）`;
+}
+
+function renderPreview() {
+    preview.innerHTML = '';
+    selectedFiles.forEach((file, i) => {
+        const div = document.createElement('div');
+        div.className = 'preview-item';
+        const img = document.createElement('img');
+        img.src = URL.createObjectURL(file);
+        const rm = document.createElement('button');
+        rm.className = 'remove';
+        rm.textContent = '×';
+        rm.onclick = (e) => {
+            e.stopPropagation();
+            selectedFiles.splice(i, 1);
+            renderPreview();
+            submitBtn.disabled = selectedFiles.length === 0;
+            submitBtn.textContent = selectedFiles.length > 0
+                ? `开始生成解析（${selectedFiles.length} 道题）`
+                : '开始生成解析';
+        };
+        div.appendChild(img);
+        div.appendChild(rm);
+        preview.appendChild(div);
+    });
+}
+
+submitBtn.addEventListener('click', async () => {
+    if (selectedFiles.length === 0) return;
+
+    const formData = new FormData();
+    selectedFiles.forEach(f => formData.append('files', f));
+    formData.append('subject', document.getElementById('subject').value);
+    formData.append('title', document.getElementById('titleInput').value || '试卷解析');
+
+    // Show progress
+    uploadCard.style.display = 'none';
+    progressCard.classList.add('active');
+    resultCard.classList.remove('active');
+    submitBtn.disabled = true;
+
+    try {
+        const resp = await fetch('/api/upload', { method: 'POST', body: formData });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || '上传失败');
+
+        const taskId = data.task_id;
+        pollStatus(taskId);
+    } catch (e) {
+        statusText.textContent = '错误：' + e.message;
+        uploadCard.style.display = 'block';
+    }
+});
+
+async function pollStatus(taskId) {
+    const interval = setInterval(async () => {
+        try {
+            const resp = await fetch(`/api/status/${taskId}`);
+            const data = await resp.json();
+
+            if (data.state === 'PROGRESS') {
+                const pct = data.total ? Math.round(data.current / data.total * 100) : 0;
+                progressBar.style.width = pct + '%';
+                statusText.textContent = data.status || `处理中 ${data.current}/${data.total}...`;
+            } else if (data.state === 'SUCCESS') {
+                clearInterval(interval);
+                progressBar.style.width = '100%';
+                progressCard.classList.remove('active');
+                resultCard.classList.add('active');
+                downloadLink.href = `/api/download/${taskId}`;
+            } else if (data.state === 'FAILURE') {
+                clearInterval(interval);
+                statusText.textContent = '处理失败：' + (data.error || '未知错误');
+                uploadCard.style.display = 'block';
+            }
+        } catch (e) {
+            clearInterval(interval);
+            statusText.textContent = '状态查询失败';
+            uploadCard.style.display = 'block';
+        }
+    }, 1000);
+}
+
+resetBtn.addEventListener('click', () => {
+    selectedFiles = [];
+    preview.innerHTML = '';
+    submitBtn.disabled = true;
+    submitBtn.textContent = '开始生成解析';
+    uploadCard.style.display = 'block';
+    progressCard.classList.remove('active');
+    resultCard.classList.remove('active');
+    progressBar.style.width = '0%';
+    statusText.textContent = '准备中...';
+});
+</script>
+</body>
+</html>
