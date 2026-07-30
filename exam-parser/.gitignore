@@ -9,3 +9,4 @@ data/outputs/*
 *.pdf
 !docs/
 .venv/
+data/cache/*.db
