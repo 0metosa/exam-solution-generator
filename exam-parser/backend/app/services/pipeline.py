@@ -7,6 +7,55 @@ from backend.app.services.search_service import search_all, build_search_queries
 from backend.app.services.llm_service import solve_problem, analyze_diagram, is_hard_problem
 from backend.app.services.latex_service import generate_latex, compile_pdf
 from backend.app.services.kb_service import search_kb, format_kb_reference
+from backend.app.services.cache_service import cache_get, cache_put
+
+
+def _analyze_graph(image_path: str, subject: str = "") -> str:
+    """Extract graph/geometry information from the problem image.
+
+    Returns empty string if no graph is detected or analysis fails.
+    """
+    import base64
+    from backend.app.config import VLM_API_KEY, VLM_BASE_URL, VLM_MODEL
+
+    if not VLM_API_KEY:
+        return ""
+
+    try:
+        with open(image_path, "rb") as f:
+            image_b64 = base64.b64encode(f.read()).decode()
+
+        from openai import OpenAI
+        client = OpenAI(api_key=VLM_API_KEY, base_url=VLM_BASE_URL or None)
+
+        prompt = (
+            "请检查这张图片中是否包含以下图形元素。如果没有，只回复'无图形'。\n"
+            "如果包含，请精确提取图形中的所有信息：\n\n"
+            "1. 函数图像：开口方向、顶点坐标、与坐标轴的交点、对称轴、渐近线\n"
+            "2. 几何图形：边长、角度、坐标、辅助线标注\n"
+            "3. 数据图表：坐标轴标签、数据点数值、趋势\n"
+            "4. 所有标注的数字和符号必须原样保留\n\n"
+            "仅输出图形信息，不要解题。"
+        )
+
+        response = client.chat.completions.create(
+            model=VLM_MODEL,
+            messages=[{
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image_b64}"}},
+                ],
+            }],
+            max_tokens=1024,
+            temperature=0.0,
+        )
+        text = response.choices[0].message.content.strip()
+        if text and "无图形" not in text:
+            return text
+        return ""
+    except Exception:
+        return ""
 
 
 def process_single_problem(
@@ -26,16 +75,19 @@ def process_single_problem(
     Returns:
         dict with problem_text, answer, solution, knowledge_points
     """
+    # Step 0: Check cache (instant return for previously processed images)
+    cached = cache_get(image_path)
+    if cached:
+        return cached
+
     # Step 1: Extract text
     extracted = extract_text(image_path)
     problem_text = extracted.get("markdown", "") or extracted.get("text", "")
 
-    # Step 2: Analyze diagram if present
-    diagram_desc = ""
-    if is_diagram:
-        diagram_desc = analyze_diagram(image_path)
-        if diagram_desc:
-            problem_text = f"{problem_text}\n\n【图形描述】\n{diagram_desc}"
+    # Step 2: Use graph description from combined VLM call (already in extracted)
+    graph_desc = extracted.get("graph_desc", "")
+    if graph_desc:
+        problem_text = f"{problem_text}\n\n【图形信息】\n{graph_desc}"
 
     if not problem_text.strip():
         return {
@@ -67,7 +119,7 @@ def process_single_problem(
     # Parse LLM output into structured parts
     answer, analysis, steps, knowledge = _parse_solution(solution)
 
-    return {
+    result = {
         "problem_text": problem_text,
         "image_path": image_path,
         "answer": answer,
@@ -79,6 +131,10 @@ def process_single_problem(
         "search_sources": len(all_results),
         "kb_matches": len(kb_matches),
     }
+
+    # Cache the result for future instant recall
+    cache_put(image_path, result, subject)
+    return result
 
 
 def process_batch(

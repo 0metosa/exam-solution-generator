@@ -3,7 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>高中题目解析生成器</title>
+    <title>题目解析生成器</title>
+    <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.11/katex.min.css">
+    <script src="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
+    <script src="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.11/contrib/auto-render.min.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -161,10 +164,26 @@
         </button>
     </div>
 
+    <!-- Review Card (preview before final PDF) -->
+    <div class="card result-section" id="reviewCard">
+        <h3>📋 预览确认</h3>
+        <p class="hint" id="reviewStatus"></p>
+        <div id="reviewProblems"></div>
+        <div style="display:flex;gap:1rem;margin-top:1.5rem;flex-wrap:wrap">
+            <button class="btn btn-primary" id="confirmBtn" onclick="confirmGenerate()">
+                ✅ 确认并生成 PDF
+            </button>
+            <button class="btn" id="reviewResetBtn" onclick="resetAll()">
+                处理下一份试卷
+            </button>
+        </div>
+    </div>
+
     <footer>高中题目解析生成器 v0.2 · 解析由 AI 生成，仅供参考</footer>
 </div>
 
 <script>
+let startTime = 0;
 const uploadZone = document.getElementById('uploadZone');
 const fileInput = document.getElementById('fileInput');
 const preview = document.getElementById('preview');
@@ -177,7 +196,12 @@ const statusText = document.getElementById('statusText');
 const downloadLink = document.getElementById('downloadLink');
 const uploadError = document.getElementById('uploadError');
 const resetBtn = document.getElementById('resetBtn');
+const reviewCard = document.getElementById('reviewCard');
+const reviewProblems = document.getElementById('reviewProblems');
+const reviewStatus = document.getElementById('reviewStatus');
+const confirmBtn = document.getElementById('confirmBtn');
 
+let taskId = null;
 let selectedFiles = [];
 
 uploadZone.addEventListener('click', () => fileInput.click());
@@ -294,6 +318,8 @@ submitBtn.addEventListener('click', async () => {
     formData.append('subject', document.getElementById('subject').value);
     formData.append('title', document.getElementById('titleInput').value || '试卷解析');
 
+    startTime = Date.now();
+
     // Show progress
     uploadCard.style.display = 'none';
     progressCard.classList.add('active');
@@ -323,8 +349,17 @@ async function pollStatus(taskId) {
                 const pct = data.total ? Math.round(data.current / data.total * 100) : 0;
                 progressBar.style.width = pct + '%';
                 statusText.textContent = data.status || `处理中 ${data.current}/${data.total}...`;
+            } else if (data.state === 'REVIEW') {
+                clearInterval(interval);
+                const elapsed = data.elapsed ? `（耗时 ${data.elapsed} 秒）` : '';
+                statusText.textContent = `处理完成${elapsed}，请预览确认`;
+                progressBar.style.width = '100%';
+                progressCard.classList.remove('active');
+                showReview(data.problems || []);
             } else if (data.state === 'SUCCESS') {
                 clearInterval(interval);
+                const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
+                statusText.textContent = `处理完成（耗时 ${elapsed} 秒）`;
                 progressBar.style.width = '100%';
                 progressCard.classList.remove('active');
                 resultCard.classList.add('active');
@@ -350,9 +385,116 @@ resetBtn.addEventListener('click', () => {
     uploadCard.style.display = 'block';
     progressCard.classList.remove('active');
     resultCard.classList.remove('active');
+    progressBar.style.width = '0%'
+    statusText.textContent = '准备中...'
+});
+
+// ── Review & Regeneration ──
+
+function showReview(problems) {
+    reviewCard.classList.add('active');
+    reviewProblems.innerHTML = '';
+    problems.forEach((p, i) => {
+        const card = document.createElement('div');
+        card.className = 'card';
+        card.style.cssText = 'margin-bottom:1rem;text-align:left';
+        card.innerHTML = `
+            <h4>第 ${i + 1} 题</h4>
+            <div style="margin:0.4rem 0"><strong>【答案】</strong> ${p.answer || ''}</div>
+            <div style="margin:0.4rem 0"><strong>【分析】</strong> ${(p.analysis || '').substring(0, 100)}</div>
+            <details style="margin-top:0.5rem">
+                <summary>查看详解</summary>
+                <pre style="white-space:pre-wrap;font-size:0.85rem">${p.solution || ''}</pre>
+            </details>
+            <button class="btn" style="margin-top:0.5rem;font-size:0.85rem"
+                onclick="regenerateProblem(${i})" id="regenBtn${i}">
+                🔄 重新生成
+            </button>
+        `;
+        reviewProblems.appendChild(card);
+    });
+
+    // Render LaTeX formulas with KaTeX
+    if (typeof renderMathInElement !== 'undefined') {
+        renderMathInElement(reviewProblems, {
+            delimiters: [
+                {left: '$$', right: '$$', display: true},
+                {left: '$', right: '$', display: false},
+            ]
+        });
+    }
+}
+
+function escapeHtml(str) {
+    const div = document.createElement('div');
+    div.textContent = str;
+    return div.innerHTML;
+}
+
+async function regenerateProblem(index) {
+    const btn = document.getElementById(`regenBtn${index}`);
+    if (!btn) return;
+    btn.disabled = true;
+    btn.textContent = '⏳ 重新生成中...';
+    try {
+        const resp = await fetch(`/api/regenerate/${taskId}/${index}`, { method: 'POST' });
+        if (!resp.ok) throw new Error('请求失败');
+        // Poll until regeneration complete
+        const interval = setInterval(async () => {
+            const sr = await fetch(`/api/status/${taskId}`);
+            const data = await sr.json();
+            if (data.problems && data.problems[index]) {
+                // Update the card
+                const p = data.problems[index];
+                showReview(data.problems);
+                clearInterval(interval);
+            }
+        }, 1000);
+    } catch (e) {
+        btn.textContent = '❌ 失败，重试';
+        btn.disabled = false;
+    }
+}
+
+async function confirmGenerate() {
+    confirmBtn.disabled = true;
+    confirmBtn.textContent = '⏳ 正在生成 PDF...';
+    try {
+        const resp = await fetch(`/api/confirm/${taskId}`, { method: 'POST' });
+        if (!resp.ok) throw new Error('请求失败');
+        // Poll for SUCCESS
+        const interval = setInterval(async () => {
+            const sr = await fetch(`/api/status/${taskId}`);
+            const data = await sr.json();
+            if (data.state === 'SUCCESS') {
+                clearInterval(interval);
+                reviewCard.classList.remove('active');
+                resultCard.classList.add('active');
+                downloadLink.href = `/api/download/${taskId}`;
+            } else if (data.state === 'FAILURE') {
+                clearInterval(interval);
+                reviewStatus.textContent = 'PDF 生成失败，请重试';
+            }
+        }, 1000);
+    } catch (e) {
+        confirmBtn.disabled = false;
+        confirmBtn.textContent = '✅ 确认并生成 PDF';
+    }
+}
+
+function resetAll() {
+    selectedFiles = [];
+    taskId = null;
+    preview.innerHTML = '';
+    submitBtn.disabled = true;
+    submitBtn.textContent = '开始生成解析';
+    uploadCard.style.display = 'block';
+    resultCard.classList.remove('active');
+    reviewCard.classList.remove('active');
+    progressCard.classList.remove('active');
     progressBar.style.width = '0%';
     statusText.textContent = '准备中...';
-});
+}
 </script>
 </body>
 </html>

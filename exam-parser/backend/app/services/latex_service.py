@@ -95,8 +95,8 @@ def generate_latex(
     - analysis: analysis overview
     - solution: detailed solution steps
     """
+    import datetime
     paper_title = f"高中{subject} · {title}" if subject else title
-    out_dir = Path(output_dir)
 
     problem_blocks = []
     for p in problems:
@@ -116,8 +116,8 @@ def generate_latex(
         block = block.replace("ANALYSIS_TEXT", analysis_text)
         block = block.replace("SOLUTION_TEXT", solution_text)
         problem_blocks.append(block)
-
     title_line = f"\\begin{{center}}{{\\LARGE\\bfseries {paper_title}}}\\end{{center}}\\vspace{{0.5cm}}" if title else ""
+
     doc = LATEX_TEMPLATE.replace("TITLE_LINE", title_line)
     doc = doc.replace("PROBLEMS_CONTENT", "\n".join(problem_blocks))
     return doc

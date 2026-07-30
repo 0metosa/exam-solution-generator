@@ -54,15 +54,19 @@ def _extract_with_vlm(image_path: str, api_key: str = "", base_url: str = "") ->
                     {
                         "type": "text",
                         "text": (
-                            "请逐字提取这张图片中的题目文字，包括所有上标、下标和特殊符号。"
-                            "要求：\n"
-                            "1. 数学公式用 LaTeX 格式：行内 $...$，行间 $$...$$\n"
-                            "2. 上标用 ^ （如 x^2），下标用 _ （如 a_1）\n"
-                            "3. 保留所有运算符和符号（+ - × ÷ = ≠ ≤ ≥ √ ∫ ∑ 等）\n"
-                            "4. 化学方程式用 LaTeX \\ce{...} 格式\n"
-                            "5. 分式用 \\frac{}{}，根号用 \\sqrt{}\n"
-                            "6. 只输出题目原文，不要添加任何解释或标注\n"
-                            "7. 每个公式单独用 $...$ 包裹，不要合并"
+                            "请同时完成两项任务：\n\n"
+                            "【任务1：文字提取】\n"
+                            "逐字提取图中的题目文字。要求：\n"
+                            "- 数学公式用 LaTeX：行内 $...$，行间 $$...$$\n"
+                            "- 上标 ^（如 x^2），下标 _（如 a_1）\n"
+                            "- 所有数字原样保留\n"
+                            "- 分式 \\frac{}{}，根号 \\sqrt{}\n\n"
+                            "【任务2：图形检测】\n"
+                            "如果图中包含函数图像、几何图形、坐标轴、图表等可视化元素，请在文字后追加：\n"
+                            "---图形信息---\n"
+                            "精确描述：顶点坐标、交点、对称轴、渐近线、边长、角度、数据点数值、坐标轴标签。\n"
+                            "如果图中没有图形，不输出\"---图形信息---\"行。\n\n"
+                            "输出格式：先输出题目文字，如有图形再输出\"---图形信息---\"后跟描述。"
                         ),
                     },
                     {
@@ -77,6 +81,14 @@ def _extract_with_vlm(image_path: str, api_key: str = "", base_url: str = "") ->
 
         text = response.choices[0].message.content.strip()
         import re
+
+        # Split combined output: text part and graph part
+        graph_desc = ""
+        if "---图形信息---" in text:
+            parts = text.split("---图形信息---", 1)
+            text = parts[0].strip()
+            graph_desc = parts[1].strip() if len(parts) > 1 else ""
+
         has_formulas = "$$" in text or "$" in text
         plain = re.sub(r'\$\$?(.*?)\$\$?', r'\1', text)
         plain = re.sub(r'\s+', ' ', plain).strip()
@@ -86,6 +98,7 @@ def _extract_with_vlm(image_path: str, api_key: str = "", base_url: str = "") ->
             "markdown": text,
             "has_formulas": has_formulas,
             "text_length": len(plain),
+            "graph_desc": graph_desc,
             "method": "vlm",
         }
     except Exception as e:
