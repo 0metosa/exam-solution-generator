@@ -39,7 +39,7 @@ def run_server():
     from backend.app.main import app
     
     print("="*60)
-    print("🚀 高中题目解析生成器 v0.2")
+    print("🚀 高中题目解析生成器 v0.3")
     print(f"   LaTeX: {'✅ 可用' if check_latex_available() else '⚠️ 未安装（将生成 .tex 文件）'}")
     from backend.app.config import LLM_MODEL, VLM_MODEL
     print(f"   解题: {LLM_MODEL}")
