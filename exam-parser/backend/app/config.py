@@ -5,7 +5,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-APP_VERSION = "1.0"
+APP_VERSION = "1.1"
 
 # LLM Provider
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "deepseek")
@@ -42,4 +42,5 @@ TEMPLATE_DIR = os.getenv("TEMPLATE_DIR", "backend/app/templates")
 
 # Processing limits
 MAX_IMAGES_PER_BATCH = int(os.getenv("MAX_IMAGES_PER_BATCH", "30"))
+MAX_CONCURRENT_PROBLEMS = max(1, int(os.getenv("MAX_CONCURRENT_PROBLEMS", "20")))
 TASK_TIMEOUT_SECONDS = int(os.getenv("TASK_TIMEOUT_SECONDS", "600"))

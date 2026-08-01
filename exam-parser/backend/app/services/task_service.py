@@ -174,6 +174,22 @@ def start_problem_attempt(task_id: str, index: int, *, kind: str = "regenerate")
         )
 
 
+def queue_problem_attempt(task_id: str, index: int, *, kind: str) -> None:
+    """Mark an attempt as queued without starting its elapsed-time clock."""
+    _init_db()
+    with _lock, _connect() as conn:
+        conn.execute(
+            """UPDATE task_problems
+               SET state = 'PENDING', stage = 'queued', stage_message = '等待处理名额',
+                   attempt_kind = ?, completed_at = '', problem_elapsed = NULL,
+                   started_at = '',
+                   from_cache = 0, comparison = '', changed_sections_json = '',
+                   error_json = '', updated_at = CURRENT_TIMESTAMP
+               WHERE task_id = ? AND problem_index = ?""",
+            (kind, task_id, index),
+        )
+
+
 def update_problem_progress(task_id: str, index: int, stage: str, message: str) -> None:
     _init_db()
     with _lock, _connect() as conn:

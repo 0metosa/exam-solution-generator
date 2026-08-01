@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>题目解析生成器 v1.0</title>
+    <title>题目解析生成器 v1.1</title>
     <link rel="stylesheet" href="/vendor/katex/katex.min.css">
     <script src="/vendor/katex/katex.min.js"></script>
     <script src="/vendor/katex/mhchem.min.js"></script>
@@ -159,7 +159,7 @@
 <body>
 <div class="container">
     <header>
-        <h1>📝 高中题目解析生成器 <small style="font-size:.55em;color:#4a6cf7">v1.0</small></h1>
+        <h1>📝 高中题目解析生成器 <small style="font-size:.55em;color:#4a6cf7">v1.1</small></h1>
         <p>上传题目截图 → AI 自动生成带解析的 PDF</p>
     </header>
 
@@ -244,7 +244,7 @@
         </div>
     </div>
 
-    <footer>高中题目解析生成器 v1.0 · 解析由 AI 生成，仅供参考</footer>
+    <footer>高中题目解析生成器 v1.1 · 解析由 AI 生成，仅供参考</footer>
 </div>
 
 <div class="modal-backdrop" id="regenerateModal" aria-hidden="true">
@@ -534,6 +534,10 @@ function elapsedText(problem) {
     return '';
 }
 
+function isProblemActive(problem) {
+    return problem.state === 'PENDING' || problem.state === 'PROCESSING';
+}
+
 function completionText(problem) {
     if (!problem.completed_at) return '';
     const completed = new Date(problem.completed_at);
@@ -590,7 +594,10 @@ function showReview(problems) {
         const completed = completionText(p);
         let noticeClass = 'success';
         let noticeText = p.stage_message || '生成成功';
-        if (p.state === 'PROCESSING') {
+        if (p.state === 'PENDING') {
+            noticeClass = 'processing';
+            noticeText = p.stage_message || '等待处理名额';
+        } else if (p.state === 'PROCESSING') {
             noticeClass = 'processing';
             noticeText = `${p.stage_message || '正在处理'}${elapsed ? ` · 已耗时 ${elapsed}` : ''}`;
         } else if (p.state === 'FAILED' || p.state === 'INTERRUPTED') {
@@ -600,7 +607,7 @@ function showReview(problems) {
         } else if (p.from_cache) {
             noticeText = '已从缓存载入';
         }
-        if (p.state !== 'PROCESSING') {
+        if (!isProblemActive(p)) {
             const timing = [
                 elapsed ? `耗时 ${elapsed}` : '',
                 completed ? `完成于 ${completed}` : '',
@@ -628,8 +635,8 @@ function showReview(problems) {
             ${resultHtml}
             <button class="btn" style="margin-top:0.7rem;font-size:0.85rem"
                 onclick="openRegenerateDialog(${i})" id="regenBtn${i}"
-                ${p.state === 'PROCESSING' ? 'disabled' : ''}>
-                ${p.state === 'PROCESSING' ? '⏳ 处理中...' : '🔄 重新生成'}
+                ${isProblemActive(p) ? 'disabled' : ''}>
+                ${p.state === 'PENDING' ? '⏳ 等待处理名额...' : p.state === 'PROCESSING' ? '⏳ 处理中...' : '🔄 重新生成'}
             </button>
         `;
         reviewProblems.appendChild(card);
@@ -712,7 +719,7 @@ function setModeAvailability(card, available, reason = '') {
 
 function openRegenerateDialog(index) {
     const problem = currentProblems[index];
-    if (!problem || problem.state === 'PROCESSING') return;
+    if (!problem || isProblemActive(problem)) return;
     regenerationProblemIndex = index;
     regenerateError.textContent = '';
     specifiedAnswerInput.value = '';
@@ -811,7 +818,7 @@ function startRegenerationPolling(index) {
             const p = data.problems?.[index];
             updatePdfAvailability(data);
             if (data.problems) showReview(data.problems);
-            if (p && p.state !== 'PROCESSING') {
+            if (p && !isProblemActive(p)) {
                 clearInterval(regenerationPolls.get(index));
                 regenerationPolls.delete(index);
             }

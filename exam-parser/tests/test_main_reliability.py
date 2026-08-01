@@ -1,4 +1,6 @@
 import asyncio
+import threading
+import time
 
 import pytest
 from fastapi import HTTPException
@@ -8,15 +10,43 @@ from backend.app.config import APP_VERSION
 from backend.app.services import pipeline
 
 
-def test_backend_exposes_v1_version(monkeypatch):
+def test_backend_exposes_v1_1_version(monkeypatch):
     from backend.app.services import latex_service
 
     monkeypatch.setattr(latex_service, "check_latex_available", lambda: True)
     health = asyncio.run(main.health_check())
 
-    assert APP_VERSION == "1.0"
-    assert main.app.version == "1.0"
-    assert health["version"] == "v1.0"
+    assert APP_VERSION == "1.1"
+    assert main.app.version == "1.1"
+    assert health["version"] == "v1.1"
+    assert health["problem_concurrency"]["limit"] == main.MAX_CONCURRENT_PROBLEMS
+    assert set(health["problem_concurrency"]) == {"limit", "active", "waiting"}
+
+
+def test_fifo_problem_executor_enforces_limit_and_submission_order():
+    executor = main.FIFOProblemExecutor(max_workers=1)
+    first_started = threading.Event()
+    release_first = threading.Event()
+    order = []
+
+    def first():
+        order.append("first")
+        first_started.set()
+        release_first.wait(timeout=2)
+
+    def second():
+        order.append("second")
+
+    first_future = executor.submit(first)
+    second_future = executor.submit(second)
+    assert first_started.wait(timeout=2)
+    assert executor.stats() == {"limit": 1, "active": 1, "waiting": 1}
+
+    release_first.set()
+    first_future.result(timeout=2)
+    second_future.result(timeout=2)
+
+    assert order == ["first", "second"]
 
 
 def test_process_one_saves_failure_without_raising(monkeypatch):
@@ -108,6 +138,18 @@ def test_batch_isolates_failed_problem(tmp_path, monkeypatch):
     assert main.task_service.all_problems_success("task-1") is False
 
 
+def test_batch_finish_preserves_a_queued_regeneration(tmp_path, monkeypatch):
+    monkeypatch.setattr(main.task_service, "DB_PATH", str(tmp_path / "tasks.db"))
+    main.task_service.create_task("task-1", ["one.png"], subject="数学", title="测试")
+    main.task_service.queue_problem_attempt("task-1", 0, kind="resolve")
+
+    main._finish_batch("task-1", time.time())
+    task = main.task_service.get_task("task-1")
+
+    assert task["state"] == "PROCESSING"
+    assert task["problems"][0]["state"] == "PENDING"
+
+
 def test_compare_results_identifies_same_and_changed_sections():
     old = {"answer": "A", "analysis": "方法", "solution": "旧详解"}
 
@@ -187,7 +229,7 @@ def test_regeneration_start_preserves_existing_pdf_until_success(tmp_path, monke
         pdf_path="old.pdf",
     )
     submitted = []
-    monkeypatch.setattr(main._executor, "submit", lambda *args: submitted.append(args))
+    monkeypatch.setattr(main._problem_executor, "submit", lambda *args: submitted.append(args))
 
     response = asyncio.run(
         main.regenerate_problem(
@@ -200,6 +242,8 @@ def test_regeneration_start_preserves_existing_pdf_until_success(tmp_path, monke
 
     assert response["mode"] == "resolve"
     assert task["pdf_path"] == "old.pdf"
+    assert task["problems"][0]["state"] == "PENDING"
+    assert task["problems"][0]["stage_message"] == "等待处理名额"
     assert task["problems"][0]["attempt_kind"] == "resolve"
     assert submitted[0][3:] == ("resolve", "", "重新验算")
 

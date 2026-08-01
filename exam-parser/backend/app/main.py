@@ -1,10 +1,12 @@
 """FastAPI application for reliable problem parsing and PDF generation."""
 
 import os
+import queue
 import re
+import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -15,7 +17,7 @@ from pydantic import BaseModel
 from backend.app.services import task_service
 from backend.app.services.answer_equivalence import answers_equivalent
 from backend.app.services.reliability import StageError
-from backend.app.config import APP_VERSION
+from backend.app.config import APP_VERSION, MAX_CONCURRENT_PROBLEMS
 
 
 app = FastAPI(title=f"题目解析生成器 v{APP_VERSION}", version=APP_VERSION)
@@ -24,9 +26,60 @@ ROOT = Path(__file__).parent.parent.parent
 UPLOAD_DIR = ROOT / "data" / "uploads"
 OUTPUT_DIR = ROOT / "data" / "outputs"
 MAX_IMAGES_PER_BATCH = 20
-MAX_WORKERS = 3
 
-_executor = ThreadPoolExecutor(max_workers=MAX_WORKERS)
+_background_executor = ThreadPoolExecutor(max_workers=3)
+
+
+class FIFOProblemExecutor:
+    """Process problem jobs in submission order with process-wide concurrency."""
+
+    def __init__(self, max_workers: int):
+        self.max_workers = max_workers
+        self._queue = queue.Queue()
+        self._lock = threading.Lock()
+        self._active = 0
+        for index in range(max_workers):
+            worker = threading.Thread(
+                target=self._run_worker,
+                name=f"problem-worker-{index + 1}",
+                daemon=True,
+            )
+            worker.start()
+
+    def submit(self, fn, /, *args, **kwargs) -> Future:
+        future = Future()
+        self._queue.put((future, fn, args, kwargs))
+        return future
+
+    def stats(self) -> dict[str, int]:
+        with self._lock:
+            active = self._active
+        return {
+            "limit": self.max_workers,
+            "active": active,
+            "waiting": self._queue.qsize(),
+        }
+
+    def _run_worker(self) -> None:
+        while True:
+            future, fn, args, kwargs = self._queue.get()
+            try:
+                if not future.set_running_or_notify_cancel():
+                    continue
+                with self._lock:
+                    self._active += 1
+                try:
+                    future.set_result(fn(*args, **kwargs))
+                except BaseException as exc:
+                    future.set_exception(exc)
+                finally:
+                    with self._lock:
+                        self._active -= 1
+            finally:
+                self._queue.task_done()
+
+
+_problem_executor = FIFOProblemExecutor(MAX_CONCURRENT_PROBLEMS)
 
 
 class RegenerateRequest(BaseModel):
@@ -137,49 +190,59 @@ def _process_one(
         return "FAILED"
 
 
-def _process_batch(task_id: str, image_paths: list[str], subject: str, title: str):
-    """Process a batch in parallel while isolating every problem failure."""
+def _finish_batch(task_id: str, start_time: float) -> None:
+    """Move a batch to review after every queued problem has finished."""
+    task_service.update_task(task_id, elapsed=round(time.time() - start_time, 1), error="")
+    task_service.refresh_task_processing_state(task_id)
+
+
+def _submit_batch(
+    task_id: str, image_paths: list[str], subject: str
+) -> tuple[list[Future], threading.Event]:
+    """Submit every problem to the process-wide FIFO executor."""
     start_time = time.time()
     total = len(image_paths)
-    task_service.update_task(task_id, state="PROCESSING", status=f"正在处理 0/{total} 题...")
+    task_service.update_task(task_id, state="PROCESSING", status=f"等待处理名额 0/{total} 题")
 
     completed = 0
-    try:
-        with ThreadPoolExecutor(max_workers=min(MAX_WORKERS, total)) as pool:
-            futures = {
-                pool.submit(_process_one, task_id, index, path, subject): index
-                for index, path in enumerate(image_paths)
-            }
-            for future in as_completed(futures):
-                # _process_one catches per-problem exceptions; result() only exposes infrastructure failures.
-                try:
-                    future.result()
-                except Exception as exc:
-                    index = futures[future]
-                    task_service.save_problem_failure(task_id, index, _unexpected_problem_error(exc))
-                completed += 1
-                task_service.update_task(
-                    task_id,
-                    state="PROCESSING",
-                    status=f"正在处理 {completed}/{total} 题...",
-                )
-    finally:
-        task = task_service.get_task(task_id)
-        if task:
-            for problem in task["problems"]:
-                if problem["state"] in ("PENDING", "PROCESSING"):
-                    task_service.save_problem_failure(
-                        task_id,
-                        problem["index"],
-                        _unexpected_problem_error(RuntimeError("batch processing stopped")),
-                    )
-        task_service.update_task(
-            task_id,
-            state="REVIEW",
-            status="处理完成，请预览确认",
-            elapsed=round(time.time() - start_time, 1),
-            error="",
+    completion_lock = threading.Lock()
+    completion_event = threading.Event()
+
+    def completed_callback(future: Future, index: int) -> None:
+        nonlocal completed
+        try:
+            future.result()
+        except Exception as exc:
+            task_service.save_problem_failure(task_id, index, _unexpected_problem_error(exc))
+        with completion_lock:
+            completed += 1
+            current = completed
+        if current == total:
+            _finish_batch(task_id, start_time)
+            completion_event.set()
+        else:
+            task_service.update_task(
+                task_id,
+                state="PROCESSING",
+                status=f"正在处理 {current}/{total} 题...",
+            )
+
+    futures = []
+    for index, path in enumerate(image_paths):
+        task_service.queue_problem_attempt(task_id, index, kind="initial")
+        future = _problem_executor.submit(_process_one, task_id, index, path, subject)
+        future.add_done_callback(
+            lambda done, problem_index=index: completed_callback(done, problem_index)
         )
+        futures.append(future)
+    return futures, completion_event
+
+
+def _process_batch(task_id: str, image_paths: list[str], subject: str, title: str):
+    """Synchronously wait for a submitted batch; retained for direct callers."""
+    futures, completion_event = _submit_batch(task_id, image_paths, subject)
+    wait(futures)
+    completion_event.wait()
 
 
 def _finalize_pdf(task_id: str):
@@ -242,7 +305,7 @@ def _regenerate_problem(
         task["subject"],
         bypass_cache=True,
         attempt_kind=mode,
-        attempt_started=True,
+        attempt_started=False,
         specified_answer=specified_answer,
         correction_note=correction_note,
     )
@@ -257,6 +320,7 @@ async def health_check():
         "status": "ok",
         "version": f"v{APP_VERSION}",
         "latex_available": check_latex_available(),
+        "problem_concurrency": _problem_executor.stats(),
     }
 
 
@@ -288,7 +352,7 @@ async def upload_problems(
 
     task_id = uuid.uuid4().hex[:12]
     task_service.create_task(task_id, image_paths, subject=subject, title=title)
-    _executor.submit(_process_batch, task_id, image_paths, subject, title)
+    _submit_batch(task_id, image_paths, subject)
 
     return {"task_id": task_id, "status": "processing", "image_count": len(image_paths)}
 
@@ -378,7 +442,7 @@ async def confirm_and_generate(task_id: str):
         raise HTTPException(status_code=400, detail="存在未成功题目，请先重新生成")
 
     task_service.update_task(task_id, state="GENERATING_PDF", status="正在生成 PDF...", error="")
-    _executor.submit(_finalize_pdf, task_id)
+    _background_executor.submit(_finalize_pdf, task_id)
     return {"status": "generating"}
 
 
@@ -397,9 +461,6 @@ async def regenerate_problem(
         raise HTTPException(status_code=400, detail="题目索引无效")
 
     problem = task["problems"][problem_index]
-    if problem["state"] == "PROCESSING":
-        raise HTTPException(status_code=409, detail="此题正在处理中")
-
     allowed_modes = {"reidentify", "resolve", "rewrite", "specified_answer"}
     if request.mode not in allowed_modes:
         raise HTTPException(status_code=400, detail="重新生成方式无效")
@@ -414,15 +475,17 @@ async def regenerate_problem(
         raise HTTPException(status_code=400, detail="当前没有可保留的答案")
     if request.mode == "specified_answer" and not specified_answer:
         raise HTTPException(status_code=400, detail="请填写指定答案")
+    if problem["state"] in ("PENDING", "PROCESSING"):
+        raise HTTPException(status_code=409, detail="此题正在处理或等待处理")
 
-    task_service.start_problem_attempt(task_id, problem_index, kind=request.mode)
+    task_service.queue_problem_attempt(task_id, problem_index, kind=request.mode)
     task_service.update_task(
         task_id,
         state="PROCESSING",
-        status=f"正在重新生成第 {problem_index + 1} 题...",
+        status=f"第 {problem_index + 1} 题等待处理名额...",
         error="",
     )
-    _executor.submit(
+    _problem_executor.submit(
         _regenerate_problem,
         task_id,
         problem_index,
