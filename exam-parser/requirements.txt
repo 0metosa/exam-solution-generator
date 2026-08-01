@@ -14,6 +14,9 @@ pymupdf>=1.24
 # AI / LLM
 openai>=1.50         # for DeepSeek, OpenAI, etc.
 
+# Mathematical answer equivalence
+sympy>=1.13
+
 # Search
 requests>=2.32
 

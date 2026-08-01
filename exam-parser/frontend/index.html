@@ -3,10 +3,10 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>题目解析生成器</title>
-    <link rel="stylesheet" href="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.11/katex.min.css">
-    <script src="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.11/katex.min.js"></script>
-    <script src="https://cdn.bootcdn.net/ajax/libs/KaTeX/0.16.11/contrib/auto-render.min.js"></script>
+    <title>题目解析生成器 v1.0</title>
+    <link rel="stylesheet" href="/vendor/katex/katex.min.css">
+    <script src="/vendor/katex/katex.min.js"></script>
+    <script src="/vendor/katex/mhchem.min.js"></script>
     <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
         body {
@@ -84,6 +84,31 @@
         }
         .status-text { font-size: 0.9rem; color: #666; text-align: center; }
 
+        .problem-progress-list { margin-top: 1rem; display: grid; gap: 0.7rem; }
+        .problem-progress-item {
+            border: 1px solid #e5e7eb; border-radius: 8px;
+            padding: 0.8rem 1rem; background: #fafafa;
+        }
+        .problem-progress-head {
+            display: flex; justify-content: space-between; gap: 0.5rem;
+            align-items: center; font-size: 0.9rem;
+        }
+        .stage-message { color: #4a6cf7; font-size: 0.85rem; margin-top: 0.35rem; }
+        .stage-success { color: #2e7d32; }
+        .stage-failed { color: #d32f2f; }
+        .result-notice {
+            padding: 0.55rem 0.7rem; border-radius: 6px;
+            margin: 0.6rem 0; font-size: 0.86rem;
+        }
+        .result-notice.success { background: #e8f5e9; color: #2e7d32; }
+        .result-notice.processing { background: #eef2ff; color: #3b5de7; }
+        .result-notice.failed { background: #ffebee; color: #c62828; }
+        .change-tag {
+            display: inline-block; background: #fff3e0; color: #e65100;
+            border-radius: 999px; padding: 0.15rem 0.5rem;
+            margin: 0.2rem 0.25rem 0 0; font-size: 0.78rem;
+        }
+
         /* Result */
         .result-section { display: none; }
         .result-section.active { display: block; }
@@ -95,13 +120,46 @@
 
         .error-msg { color: #d32f2f; font-size: 0.85rem; margin-top: 0.5rem; }
 
+        /* Regeneration dialog */
+        .modal-backdrop {
+            position: fixed; inset: 0; z-index: 1000; display: none;
+            align-items: center; justify-content: center; padding: 1rem;
+            background: rgba(15, 23, 42, 0.55);
+        }
+        .modal-backdrop.active { display: flex; }
+        .modal-panel {
+            width: min(620px, 100%); max-height: calc(100vh - 2rem); overflow-y: auto;
+            background: #fff; border-radius: 14px; padding: 1.4rem;
+            box-shadow: 0 20px 50px rgba(0,0,0,.22);
+        }
+        .modal-head { display: flex; justify-content: space-between; gap: 1rem; align-items: center; }
+        .modal-close { border: 0; background: none; font-size: 1.6rem; cursor: pointer; color: #666; }
+        .mode-list { display: grid; gap: 0.65rem; margin: 1rem 0; }
+        .mode-card {
+            display: flex; gap: 0.7rem; align-items: flex-start; padding: 0.8rem;
+            border: 1px solid #dfe3ef; border-radius: 9px; cursor: pointer;
+        }
+        .mode-card:has(input:checked) { border-color: #4a6cf7; background: #f3f5ff; }
+        .mode-card.disabled { opacity: .52; cursor: not-allowed; background: #f5f5f5; }
+        .mode-card strong { display: block; font-size: 0.92rem; }
+        .mode-card small { display: block; color: #666; margin-top: 0.2rem; line-height: 1.45; }
+        .modal-field { display: block; margin-top: 0.9rem; font-size: 0.9rem; color: #444; }
+        .modal-field textarea {
+            width: 100%; min-height: 80px; resize: vertical; margin-top: 0.35rem;
+            padding: 0.65rem; border: 1px solid #d7dbe6; border-radius: 7px;
+            font: inherit;
+        }
+        .modal-actions { display: flex; justify-content: flex-end; gap: 0.7rem; margin-top: 1rem; }
+        .modal-actions .btn-primary { width: auto; }
+        .hidden { display: none !important; }
+
         footer { text-align: center; color: #aaa; font-size: 0.8rem; margin-top: 2rem; }
     </style>
 </head>
 <body>
 <div class="container">
     <header>
-        <h1>📝 高中题目解析生成器</h1>
+        <h1>📝 高中题目解析生成器 <small style="font-size:.55em;color:#4a6cf7">v1.0</small></h1>
         <p>上传题目截图 → AI 自动生成带解析的 PDF</p>
     </header>
 
@@ -151,6 +209,7 @@
             <div class="progress-bar-inner" id="progressBar"></div>
         </div>
         <div class="status-text" id="statusText">准备中...</div>
+        <div class="problem-progress-list" id="progressProblems"></div>
     </div>
 
     <!-- Result Card -->
@@ -159,6 +218,9 @@
         <a class="download-link" id="downloadLink" href="#" download>
             📥 下载 PDF 解析文档
         </a>
+        <button class="btn" id="editResultBtn" style="margin-top:1rem;width:100%">
+            返回预览并修改
+        </button>
         <button class="btn btn-primary" id="resetBtn" style="margin-top:1rem">
             处理下一份试卷
         </button>
@@ -168,6 +230,9 @@
     <div class="card result-section" id="reviewCard">
         <h3>📋 预览确认</h3>
         <p class="hint" id="reviewStatus"></p>
+        <a class="download-link hidden" id="reviewPdfLink" href="#" download style="margin:0.8rem 0">
+            📥 下载仍然有效的 PDF
+        </a>
         <div id="reviewProblems"></div>
         <div style="display:flex;gap:1rem;margin-top:1.5rem;flex-wrap:wrap">
             <button class="btn btn-primary" id="confirmBtn" onclick="confirmGenerate()">
@@ -179,7 +244,48 @@
         </div>
     </div>
 
-    <footer>高中题目解析生成器 v0.3 · 解析由 AI 生成，仅供参考</footer>
+    <footer>高中题目解析生成器 v1.0 · 解析由 AI 生成，仅供参考</footer>
+</div>
+
+<div class="modal-backdrop" id="regenerateModal" aria-hidden="true">
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="regenerateTitle">
+        <div class="modal-head">
+            <h3 id="regenerateTitle">重新生成</h3>
+            <button class="modal-close" id="regenerateClose" aria-label="关闭">×</button>
+        </div>
+        <p class="hint" style="margin-top:0.4rem">请选择错误类型。系统只重做纠正该问题所需的步骤。</p>
+        <div class="mode-list" id="regenerateModes">
+            <label class="mode-card" data-mode="reidentify">
+                <input type="radio" name="regenerateMode" value="reidentify">
+                <span><strong>题目识别错误</strong><small>重新读取图片，并重新生成答案、分析和详解。</small></span>
+            </label>
+            <label class="mode-card" data-mode="resolve">
+                <input type="radio" name="regenerateMode" value="resolve">
+                <span><strong>答案错误</strong><small>保留已有题目文本，重新查询资料并使用推理模型重新解题。</small></span>
+            </label>
+            <label class="mode-card" data-mode="rewrite">
+                <input type="radio" name="regenerateMode" value="rewrite">
+                <span><strong>解析错误</strong><small>保留当前答案，同时重写分析和详解。</small></span>
+            </label>
+            <label class="mode-card" data-mode="specified_answer">
+                <input type="radio" name="regenerateMode" value="specified_answer">
+                <span><strong>使用指定答案</strong><small>采用你提供的正确答案，再生成匹配的分析和详解。</small></span>
+            </label>
+        </div>
+        <label class="modal-field hidden" id="specifiedAnswerField">
+            正确答案（支持多行文本和 LaTeX）
+            <textarea id="specifiedAnswerInput" maxlength="2000" placeholder="请输入正确答案"></textarea>
+        </label>
+        <label class="modal-field">
+            补充说明（可选）
+            <textarea id="correctionNoteInput" maxlength="1000" placeholder="例如：第二问符号判断错误，请使用能量守恒"></textarea>
+        </label>
+        <div class="error-msg" id="regenerateError"></div>
+        <div class="modal-actions">
+            <button class="btn" id="regenerateCancel">取消</button>
+            <button class="btn btn-primary" id="regenerateStart" disabled>开始重新生成</button>
+        </div>
+    </div>
 </div>
 
 <script>
@@ -200,9 +306,23 @@ const reviewCard = document.getElementById('reviewCard');
 const reviewProblems = document.getElementById('reviewProblems');
 const reviewStatus = document.getElementById('reviewStatus');
 const confirmBtn = document.getElementById('confirmBtn');
+const progressProblems = document.getElementById('progressProblems');
+const editResultBtn = document.getElementById('editResultBtn');
+const reviewPdfLink = document.getElementById('reviewPdfLink');
+const regenerateModal = document.getElementById('regenerateModal');
+const regenerateClose = document.getElementById('regenerateClose');
+const regenerateCancel = document.getElementById('regenerateCancel');
+const regenerateStart = document.getElementById('regenerateStart');
+const specifiedAnswerField = document.getElementById('specifiedAnswerField');
+const specifiedAnswerInput = document.getElementById('specifiedAnswerInput');
+const correctionNoteInput = document.getElementById('correctionNoteInput');
+const regenerateError = document.getElementById('regenerateError');
 
 let taskId = null;
 let selectedFiles = [];
+let currentProblems = [];
+let regenerationProblemIndex = null;
+const regenerationPolls = new Map();
 
 uploadZone.addEventListener('click', () => fileInput.click());
 uploadZone.addEventListener('dragover', e => { e.preventDefault(); uploadZone.classList.add('drag-over'); });
@@ -275,9 +395,9 @@ function handleFiles(files) {
             selectedFiles.push(f);
         }
     }
-    if (selectedFiles.length > 30) {
-        uploadError.textContent = '单次最多上传 30 张图片';
-        selectedFiles = selectedFiles.slice(0, 30);
+    if (selectedFiles.length > 20) {
+        uploadError.textContent = '单次最多上传 20 张图片';
+        selectedFiles = selectedFiles.slice(0, 20);
     }
     uploadError.textContent = '';
     renderPreview();
@@ -325,13 +445,17 @@ submitBtn.addEventListener('click', async () => {
     progressCard.classList.add('active');
     resultCard.classList.remove('active');
     submitBtn.disabled = true;
+    renderProgressProblems(selectedFiles.map(() => ({
+        state: 'PENDING',
+        stage_message: '等待开始',
+    })));
 
     try {
         const resp = await fetch('/api/upload', { method: 'POST', body: formData });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || '上传失败');
 
-        const taskId = data.task_id;
+        taskId = data.task_id;
         pollStatus(taskId);
     } catch (e) {
         statusText.textContent = '错误：' + e.message;
@@ -344,29 +468,33 @@ async function pollStatus(taskId) {
         try {
             const resp = await fetch(`/api/status/${taskId}`);
             const data = await resp.json();
+            updatePdfAvailability(data);
 
-            if (data.state === 'PROGRESS') {
+            if (data.state === 'PENDING' || data.state === 'PROCESSING') {
                 const pct = data.total ? Math.round(data.current / data.total * 100) : 0;
                 progressBar.style.width = pct + '%';
                 statusText.textContent = data.status || `处理中 ${data.current}/${data.total}...`;
+                renderProgressProblems(data.problems || []);
             } else if (data.state === 'REVIEW') {
                 clearInterval(interval);
                 const elapsed = data.elapsed ? `（耗时 ${data.elapsed} 秒）` : '';
                 statusText.textContent = `处理完成${elapsed}，请预览确认`;
                 progressBar.style.width = '100%';
                 progressCard.classList.remove('active');
+                progressProblems.innerHTML = '';
                 showReview(data.problems || []);
             } else if (data.state === 'SUCCESS') {
                 clearInterval(interval);
+                currentProblems = data.problems || [];
                 const elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
                 statusText.textContent = `处理完成（耗时 ${elapsed} 秒）`;
                 progressBar.style.width = '100%';
                 progressCard.classList.remove('active');
                 resultCard.classList.add('active');
                 downloadLink.href = `/api/download/${taskId}`;
-            } else if (data.state === 'FAILURE') {
+            } else if (data.state === 'NOT_FOUND') {
                 clearInterval(interval);
-                statusText.textContent = '处理失败：' + (data.error || '未知错误');
+                statusText.textContent = '任务不存在或已被清理';
                 uploadCard.style.display = 'block';
             }
         } catch (e) {
@@ -387,42 +515,174 @@ resetBtn.addEventListener('click', () => {
     resultCard.classList.remove('active');
     progressBar.style.width = '0%'
     statusText.textContent = '准备中...'
+    progressProblems.innerHTML = '';
+    currentProblems = [];
+    reviewPdfLink.classList.add('hidden');
 });
 
 // ── Review & Regeneration ──
 
+function elapsedText(problem) {
+    if (problem.elapsed !== null && problem.elapsed !== undefined) {
+        return `${Number(problem.elapsed).toFixed(1)} 秒`;
+    }
+    if (problem.started_at && problem.state === 'PROCESSING') {
+        const started = new Date(problem.started_at);
+        const seconds = Math.max(0, Math.round((Date.now() - started.getTime()) / 1000));
+        return `${seconds} 秒`;
+    }
+    return '';
+}
+
+function completionText(problem) {
+    if (!problem.completed_at) return '';
+    const completed = new Date(problem.completed_at);
+    if (Number.isNaN(completed.getTime())) return '';
+    return completed.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function renderProgressProblems(problems) {
+    progressProblems.innerHTML = '';
+    problems.forEach((problem, index) => {
+        const item = document.createElement('div');
+        item.className = 'problem-progress-item';
+        const elapsed = elapsedText(problem);
+        const completed = completionText(problem);
+        const timing = [
+            elapsed ? `耗时 ${elapsed}` : '',
+            completed ? `完成于 ${completed}` : '',
+        ].filter(Boolean).join(' · ');
+        const statusClass = problem.state === 'SUCCESS' ? 'stage-success' :
+            problem.state === 'FAILED' || problem.state === 'INTERRUPTED' ? 'stage-failed' : '';
+        item.innerHTML = `
+            <div class="problem-progress-head">
+                <strong>第 ${index + 1} 题</strong>
+                <span>${escapeHtml(timing)}</span>
+            </div>
+            <div class="stage-message ${statusClass}">
+                ${escapeHtml(problem.stage_message || '等待开始')}
+            </div>
+        `;
+        progressProblems.appendChild(item);
+    });
+}
+
 function showReview(problems) {
+    currentProblems = problems;
     reviewCard.classList.add('active');
     reviewProblems.innerHTML = '';
+    const allSuccess = problems.length > 0 && problems.every(p => p.state === 'SUCCESS');
+    confirmBtn.disabled = !allSuccess;
+    confirmBtn.textContent = allSuccess
+        ? '✅ 确认并生成 PDF'
+        : '请先重新生成失败题目';
+    const failedCount = problems.filter(p => p.state !== 'SUCCESS').length;
+    reviewStatus.textContent = failedCount > 0
+        ? `有 ${failedCount} 道题尚未成功，处理完成后才能生成 PDF。`
+        : '所有题目均已成功，可以生成 PDF。';
+
     problems.forEach((p, i) => {
         const card = document.createElement('div');
         card.className = 'card';
         card.style.cssText = 'margin-bottom:1rem;text-align:left';
-        card.innerHTML = `
-            <h4>第 ${i + 1} 题</h4>
-            <div style="margin:0.4rem 0"><strong>【答案】</strong> ${p.answer || ''}</div>
-            <div style="margin:0.4rem 0"><strong>【分析】</strong> ${(p.analysis || '').substring(0, 100)}</div>
+        const hasPreviousResult = Boolean(p.answer || p.analysis || p.solution);
+        const elapsed = elapsedText(p);
+        const completed = completionText(p);
+        let noticeClass = 'success';
+        let noticeText = p.stage_message || '生成成功';
+        if (p.state === 'PROCESSING') {
+            noticeClass = 'processing';
+            noticeText = `${p.stage_message || '正在处理'}${elapsed ? ` · 已耗时 ${elapsed}` : ''}`;
+        } else if (p.state === 'FAILED' || p.state === 'INTERRUPTED') {
+            noticeClass = 'failed';
+            noticeText = p.error?.message || p.stage_message || '处理失败，请重新生成此题。';
+            if (hasPreviousResult) noticeText += '（旧解析已保留）';
+        } else if (p.from_cache) {
+            noticeText = '已从缓存载入';
+        }
+        if (p.state !== 'PROCESSING') {
+            const timing = [
+                elapsed ? `耗时 ${elapsed}` : '',
+                completed ? `完成于 ${completed}` : '',
+            ].filter(Boolean).join(' · ');
+            if (timing) noticeText += ` · ${timing}`;
+        }
+
+        const changedLabels = { answer: '答案', analysis: '分析', solution: '详解' };
+        const changeTags = (p.changed_sections || [])
+            .map(section => `<span class="change-tag">${changedLabels[section] || section}已变化</span>`)
+            .join('');
+        const resultHtml = hasPreviousResult ? `
+            <div style="margin:0.4rem 0"><strong>【答案】</strong> ${escapeHtml(p.answer || '')}</div>
+            <div style="margin:0.4rem 0"><strong>【分析】</strong> ${escapeHtml((p.analysis || '').substring(0, 100))}</div>
             <details style="margin-top:0.5rem">
                 <summary>查看详解</summary>
-                <pre style="white-space:pre-wrap;font-size:0.85rem">${p.solution || ''}</pre>
+                <pre style="white-space:pre-wrap;font-size:0.85rem">${escapeHtml(p.solution || '')}</pre>
             </details>
-            <button class="btn" style="margin-top:0.5rem;font-size:0.85rem"
-                onclick="regenerateProblem(${i})" id="regenBtn${i}">
-                🔄 重新生成
+        ` : '';
+
+        card.innerHTML = `
+            <h4>第 ${i + 1} 题</h4>
+            <div class="result-notice ${noticeClass}">${escapeHtml(noticeText)}</div>
+            ${changeTags}
+            ${resultHtml}
+            <button class="btn" style="margin-top:0.7rem;font-size:0.85rem"
+                onclick="openRegenerateDialog(${i})" id="regenBtn${i}"
+                ${p.state === 'PROCESSING' ? 'disabled' : ''}>
+                ${p.state === 'PROCESSING' ? '⏳ 处理中...' : '🔄 重新生成'}
             </button>
         `;
         reviewProblems.appendChild(card);
     });
 
-    // Render LaTeX formulas with KaTeX
-    if (typeof renderMathInElement !== 'undefined') {
-        renderMathInElement(reviewProblems, {
-            delimiters: [
-                {left: '$$', right: '$$', display: true},
-                {left: '$', right: '$', display: false},
-            ]
+    // Render both canonical dollar delimiters and legacy \(...\)/\[...\] safely.
+    function renderKatex(el) {
+        if (typeof katex === 'undefined') {
+            el.querySelectorAll('.formula-load-error').forEach(node => node.remove());
+            const notice = document.createElement('div');
+            notice.className = 'formula-load-error';
+            notice.textContent = '公式渲染组件加载失败，请刷新页面后重试。';
+            el.appendChild(notice);
+            return;
+        }
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const textNodes = [];
+        while (walker.nextNode()) {
+            if (walker.currentNode.parentElement?.closest('.katex')) continue;
+            textNodes.push(walker.currentNode);
+        }
+        const pattern = /\\\[((?:\\.|[^\\])*)\\\]|\\\(((?:\\.|[^\\)])*)\\\)|\$\$([\s\S]*?)\$\$|\$([^$\n]+?)\$/g;
+        textNodes.forEach(node => {
+            const text = node.textContent || '';
+            pattern.lastIndex = 0;
+            let match;
+            let last = 0;
+            const fragment = document.createDocumentFragment();
+            let found = false;
+            while ((match = pattern.exec(text)) !== null) {
+                found = true;
+                if (match.index > last) fragment.appendChild(document.createTextNode(text.slice(last, match.index)));
+                const formula = match[1] ?? match[2] ?? match[3] ?? match[4];
+                const displayMode = match[1] !== undefined || match[3] !== undefined;
+                const holder = document.createElement(displayMode ? 'div' : 'span');
+                try {
+                    holder.innerHTML = katex.renderToString(formula, {
+                        displayMode,
+                        throwOnError: false,
+                        trust: true,
+                    });
+                } catch (error) {
+                    holder.textContent = match[0];
+                }
+                fragment.appendChild(holder);
+                last = pattern.lastIndex;
+            }
+            if (!found) return;
+            if (last < text.length) fragment.appendChild(document.createTextNode(text.slice(last)));
+            node.parentNode.replaceChild(fragment, node);
         });
     }
+    renderKatex(reviewProblems);
 }
 
 function escapeHtml(str) {
@@ -431,32 +691,155 @@ function escapeHtml(str) {
     return div.innerHTML;
 }
 
-async function regenerateProblem(index) {
-    const btn = document.getElementById(`regenBtn${index}`);
-    if (!btn) return;
-    btn.disabled = true;
-    btn.textContent = '⏳ 重新生成中...';
-    try {
-        const resp = await fetch(`/api/regenerate/${taskId}/${index}`, { method: 'POST' });
-        if (!resp.ok) throw new Error('请求失败');
-        // Poll until regeneration complete
-        const interval = setInterval(async () => {
-            const sr = await fetch(`/api/status/${taskId}`);
-            const data = await sr.json();
-            if (data.problems && data.problems[index]) {
-                // Update the card
-                const p = data.problems[index];
-                showReview(data.problems);
-                clearInterval(interval);
-            }
-        }, 1000);
-    } catch (e) {
-        btn.textContent = '❌ 失败，重试';
-        btn.disabled = false;
+function updatePdfAvailability(data) {
+    if (data.pdf_url) {
+        reviewPdfLink.href = data.pdf_url;
+        reviewPdfLink.classList.remove('hidden');
+    } else {
+        reviewPdfLink.href = '#';
+        reviewPdfLink.classList.add('hidden');
     }
 }
 
+function setModeAvailability(card, available, reason = '') {
+    const input = card.querySelector('input');
+    input.disabled = !available;
+    card.classList.toggle('disabled', !available);
+    const small = card.querySelector('small');
+    if (!small.dataset.description) small.dataset.description = small.textContent;
+    small.textContent = available ? small.dataset.description : reason;
+}
+
+function openRegenerateDialog(index) {
+    const problem = currentProblems[index];
+    if (!problem || problem.state === 'PROCESSING') return;
+    regenerationProblemIndex = index;
+    regenerateError.textContent = '';
+    specifiedAnswerInput.value = '';
+    correctionNoteInput.value = '';
+    specifiedAnswerField.classList.add('hidden');
+    document.querySelectorAll('input[name="regenerateMode"]').forEach(input => {
+        input.checked = false;
+    });
+
+    const hasProblemText = Boolean(problem.problem_text_available);
+    const hasAnswer = Boolean((problem.answer || '').trim());
+    document.querySelectorAll('.mode-card').forEach(card => {
+        const mode = card.dataset.mode;
+        if (mode === 'reidentify') {
+            setModeAvailability(card, true);
+        } else if (!hasProblemText) {
+            setModeAvailability(card, false, '尚未识别出题目文本，只能重新识题。');
+        } else if (mode === 'rewrite' && !hasAnswer) {
+            setModeAvailability(card, false, '当前没有可保留的答案。');
+        } else {
+            setModeAvailability(card, true);
+        }
+    });
+    regenerateStart.disabled = true;
+    regenerateModal.classList.add('active');
+    regenerateModal.setAttribute('aria-hidden', 'false');
+}
+
+function closeRegenerateDialog() {
+    regenerateModal.classList.remove('active');
+    regenerateModal.setAttribute('aria-hidden', 'true');
+    regenerationProblemIndex = null;
+}
+
+function selectedRegenerationMode() {
+    return document.querySelector('input[name="regenerateMode"]:checked')?.value || '';
+}
+
+function updateRegenerateForm() {
+    const mode = selectedRegenerationMode();
+    const requiresAnswer = mode === 'specified_answer';
+    specifiedAnswerField.classList.toggle('hidden', !requiresAnswer);
+    regenerateStart.disabled = !mode || (requiresAnswer && !specifiedAnswerInput.value.trim());
+    regenerateError.textContent = '';
+}
+
+document.querySelectorAll('input[name="regenerateMode"]').forEach(input => {
+    input.addEventListener('change', updateRegenerateForm);
+});
+specifiedAnswerInput.addEventListener('input', updateRegenerateForm);
+regenerateClose.addEventListener('click', closeRegenerateDialog);
+regenerateCancel.addEventListener('click', closeRegenerateDialog);
+regenerateModal.addEventListener('click', event => {
+    if (event.target === regenerateModal) closeRegenerateDialog();
+});
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && regenerateModal.classList.contains('active')) {
+        closeRegenerateDialog();
+    }
+});
+
+regenerateStart.addEventListener('click', async () => {
+    const index = regenerationProblemIndex;
+    const mode = selectedRegenerationMode();
+    if (index === null || !mode || regenerateStart.disabled) return;
+    regenerateStart.disabled = true;
+    regenerateStart.textContent = '正在提交...';
+    try {
+        const resp = await fetch(`/api/regenerate/${taskId}/${index}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                mode,
+                specified_answer: specifiedAnswerInput.value.trim(),
+                correction_note: correctionNoteInput.value.trim(),
+            }),
+        });
+        const responseData = await resp.json();
+        if (!resp.ok) throw new Error(responseData.detail || '请求失败');
+        closeRegenerateDialog();
+        startRegenerationPolling(index);
+    } catch (e) {
+        regenerateError.textContent = e.message;
+        regenerateStart.disabled = false;
+    } finally {
+        regenerateStart.textContent = '开始重新生成';
+    }
+});
+
+function startRegenerationPolling(index) {
+    if (regenerationPolls.has(index)) return;
+    const tick = async () => {
+        try {
+            const sr = await fetch(`/api/status/${taskId}`);
+            const data = await sr.json();
+            const p = data.problems?.[index];
+            updatePdfAvailability(data);
+            if (data.problems) showReview(data.problems);
+            if (p && p.state !== 'PROCESSING') {
+                clearInterval(regenerationPolls.get(index));
+                regenerationPolls.delete(index);
+            }
+        } catch (error) {
+            reviewStatus.textContent = '重新生成状态查询失败，将继续重试。';
+        }
+    };
+    const interval = setInterval(tick, 1000);
+    regenerationPolls.set(index, interval);
+    tick();
+}
+
+editResultBtn.addEventListener('click', async () => {
+    if (!taskId) return;
+    try {
+        const response = await fetch(`/api/status/${taskId}`);
+        const data = await response.json();
+        if (!response.ok || !data.problems) throw new Error('无法载入当前解析');
+        resultCard.classList.remove('active');
+        updatePdfAvailability(data);
+        showReview(data.problems);
+    } catch (error) {
+        statusText.textContent = error.message;
+    }
+});
+
 async function confirmGenerate() {
+    if (confirmBtn.disabled) return;
     confirmBtn.disabled = true;
     confirmBtn.textContent = '⏳ 正在生成 PDF...';
     try {
@@ -471,9 +854,11 @@ async function confirmGenerate() {
                 reviewCard.classList.remove('active');
                 resultCard.classList.add('active');
                 downloadLink.href = `/api/download/${taskId}`;
-            } else if (data.state === 'FAILURE') {
+            } else if (data.state === 'REVIEW') {
                 clearInterval(interval);
-                reviewStatus.textContent = 'PDF 生成失败，请重试';
+                reviewStatus.textContent = data.error || data.status || 'PDF 生成失败，请重试';
+                confirmBtn.disabled = false;
+                confirmBtn.textContent = '✅ 重新生成 PDF';
             }
         }, 1000);
     } catch (e) {
@@ -483,8 +868,12 @@ async function confirmGenerate() {
 }
 
 function resetAll() {
+    regenerationPolls.forEach(interval => clearInterval(interval));
+    regenerationPolls.clear();
+    closeRegenerateDialog();
     selectedFiles = [];
     taskId = null;
+    currentProblems = [];
     preview.innerHTML = '';
     submitBtn.disabled = true;
     submitBtn.textContent = '开始生成解析';
@@ -494,6 +883,8 @@ function resetAll() {
     progressCard.classList.remove('active');
     progressBar.style.width = '0%';
     statusText.textContent = '准备中...';
+    progressProblems.innerHTML = '';
+    reviewPdfLink.classList.add('hidden');
 }
 </script>
 </body>

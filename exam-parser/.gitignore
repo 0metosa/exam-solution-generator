@@ -10,3 +10,11 @@ data/outputs/*
 !docs/
 .venv/
 data/cache/*.db
+.pytest_cache/
+.pytest-tmp/
+.pytest_tmp/
+.pytest-release/
+
+# Local evaluation fixtures and generated results (may contain user-provided questions)
+evaluation/*
+!evaluation/*.py

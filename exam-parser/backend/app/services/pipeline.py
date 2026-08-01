@@ -3,11 +3,25 @@
 import re
 
 from backend.app.services.mineru_service import extract_text
-from backend.app.services.search_service import search_all, build_search_queries
-from backend.app.services.llm_service import solve_problem, analyze_diagram, is_hard_problem
+from backend.app.services.llm_service import solve_problem, repair_solution_format, is_hard_problem
 from backend.app.services.latex_service import generate_latex, compile_pdf
 from backend.app.services.kb_service import search_kb, format_kb_reference
 from backend.app.services.cache_service import cache_get, cache_put
+from backend.app.services.answer_equivalence import answers_equivalent
+from backend.app.services.formula_service import (
+    normalize_formula_delimiters,
+    normalize_solution_fields,
+    validate_formula_text,
+    validate_solution_formulas,
+)
+from backend.app.services.reliability import StageError, StageFailure, failed_problem
+
+
+CORRECTION_MODES = {"initial", "reidentify", "resolve", "rewrite", "specified_answer"}
+
+
+def _normalized_visible_text(value: str) -> str:
+    return re.sub(r"\s+", " ", value or "").strip()
 
 
 def _analyze_graph(image_path: str, subject: str = "") -> str:
@@ -62,6 +76,12 @@ def process_single_problem(
     image_path: str,
     subject: str = "",
     is_diagram: bool = False,
+    bypass_cache: bool = False,
+    progress_callback=None,
+    correction_mode: str = "initial",
+    previous_result: dict | None = None,
+    specified_answer: str = "",
+    correction_note: str = "",
 ) -> dict:
     """
     Process a single problem image and return the solution.
@@ -69,71 +89,296 @@ def process_single_problem(
     Pipeline:
     1. MinerU extracts text + formulas
     2. (If diagram) VLM analyzes the visual content
-    3. Bing Search finds related content
+    3. Local knowledge base finds verified references
     4. LLM generates the solution
     
     Returns:
-        dict with problem_text, answer, solution, knowledge_points
+        Structured success or failure result for one problem.
     """
-    # Step 0: Check cache (instant return for previously processed images)
-    cached = cache_get(image_path)
-    if cached:
-        return cached
+    if correction_mode not in CORRECTION_MODES:
+        raise ValueError(f"Unsupported correction mode: {correction_mode}")
+    mode = "reidentify" if bypass_cache and correction_mode == "initial" else correction_mode
+    previous = previous_result or {}
 
-    # Step 1: Extract text
-    extracted = extract_text(image_path)
-    problem_text = extracted.get("markdown", "") or extracted.get("text", "")
+    def report(stage: str, message: str) -> None:
+        if progress_callback:
+            progress_callback(stage, message)
 
-    # Step 2: Use graph description from combined VLM call (already in extracted)
-    graph_desc = extracted.get("graph_desc", "")
-    if graph_desc:
-        problem_text = f"{problem_text}\n\n【图形信息】\n{graph_desc}"
+    # Step 0: Regeneration explicitly bypasses the previous result cache.
+    if mode == "initial" and not bypass_cache:
+        cached = cache_get(image_path)
+        if cached:
+            cached["status"] = "success"
+            cached["cached"] = True
+            cached.pop("knowledge_points", None)
+            report("cached", "已从缓存载入")
+            return cached
+
+    # Step 1: Re-identification reads the image again; the other correction
+    # modes deliberately reuse the accepted problem text.
+    extracted = {}
+    graph_desc = ""
+    if mode in ("initial", "reidentify"):
+        report("extracting", "正在重新读取题目" if mode == "reidentify" else "正在读取题目")
+        if mode == "reidentify" and correction_note.strip():
+            extracted = extract_text(image_path, correction_note=correction_note)
+        else:
+            extracted = extract_text(image_path)
+        problem_text = extracted.get("markdown", "") or extracted.get("text", "")
+        graph_desc = extracted.get("graph_desc", "")
+        if graph_desc:
+            problem_text = f"{problem_text}\n\n【图形信息】\n{graph_desc}"
+    else:
+        problem_text = previous.get("problem_text", "")
+        report("preparing", {
+            "resolve": "正在使用已有题目",
+            "rewrite": "正在保留当前答案",
+            "specified_answer": "正在采用指定答案",
+        }[mode])
 
     if not problem_text.strip():
-        return {
-            "problem_text": "（无法提取题目文字）",
-            "answer": "提取失败",
-            "solution": f"图片文字提取失败，请检查图片清晰度。错误：{extracted.get('error', '未知')}",
-            "knowledge_points": "",
-            "extraction_method": "failed",
-        }
+        return failed_problem(
+            StageError(
+                stage="extraction",
+                code="problem_text_unavailable",
+                user_message="无法提取题目内容，请检查图片清晰度后重试。",
+                retryable=bool(extracted.get("retryable", False)),
+                detail=extracted.get("error", "题目内容为空"),
+            ),
+            problem_text="（无法提取题目内容）",
+            image_path=image_path,
+        )
 
-    # Step 3: Search knowledge base first (user's verified answers)
-    kb_matches = search_kb(problem_text, subject)
-    kb_reference = format_kb_reference(kb_matches)
+    fixed_answer = ""
+    if mode == "rewrite":
+        fixed_answer = previous.get("answer", "").strip()
+    elif mode == "specified_answer":
+        fixed_answer = specified_answer.strip()
+    fixed_answer = normalize_formula_delimiters(fixed_answer)
+    if mode in ("rewrite", "specified_answer") and not fixed_answer:
+        return failed_problem(
+            StageError(
+                stage="validation",
+                code="fixed_answer_required",
+                user_message="缺少可用答案，无法生成分析和详解。",
+                retryable=False,
+            ),
+            problem_text=problem_text,
+            image_path=image_path,
+        )
+    if fixed_answer:
+        fixed_valid, fixed_reason = validate_formula_text(fixed_answer)
+        if not fixed_valid:
+            return failed_problem(
+                StageError(
+                    stage="validation",
+                    code="fixed_answer_formula_invalid",
+                    user_message=f"指定答案公式格式无效：{fixed_reason}",
+                    retryable=False,
+                ),
+                problem_text=problem_text,
+                image_path=image_path,
+            )
 
-    # Step 4: Search the web (full text + educational sites)
-    queries = build_search_queries(problem_text, subject)
-    all_results = search_all(queries, total=8)
+    # Step 3: Use only the local knowledge base (user-verified answers).
+    report("searching", "正在查询本地参考资料")
+    try:
+        kb_matches = search_kb(problem_text, subject)
+        kb_reference = format_kb_reference(kb_matches)
+    except Exception:
+        kb_matches = []
+        kb_reference = ""
 
-    # Step 5: LLM generates solution (auto-upgrade to reasoner for hard problems)
-    use_reasoner = is_hard_problem(problem_text, subject)
-    solution = solve_problem(
-        problem_text=problem_text,
-        search_results=all_results[:5],
-        kb_reference=kb_reference,
-        subject=subject,
-        use_reasoner=use_reasoner,
+    # Step 4: LLM generates solution (auto-upgrade to reasoner for hard problems).
+    # Web search is deliberately excluded: evaluation showed that noisy public
+    # results reduced answer accuracy.
+    use_reasoner = mode == "resolve" or is_hard_problem(problem_text, subject)
+    solving_message = {
+        "initial": "正在生成解析",
+        "reidentify": "正在完整解题",
+        "resolve": "正在重新解题",
+        "rewrite": "正在生成分析与详解",
+        "specified_answer": "正在按指定答案生成解析",
+    }[mode]
+    formula_error = ""
+    answer = analysis = steps = ""
+    for formula_attempt in range(2):
+        if formula_attempt == 0:
+            report("solving", solving_message)
+            attempt_note = correction_note
+        else:
+            report("formula_retry", "检测到公式格式异常，正在自动重新生成")
+            attempt_note = "\n".join(
+                part for part in (
+                    correction_note.strip(),
+                    "上一次输出的公式格式无效。请重新独立生成完整解析，确保所有公式都使用成对的 $...$ 或 $$...$$，LaTeX 命令必须位于公式分隔符内。",
+                ) if part
+            )
+
+        try:
+            solution = solve_problem(
+                problem_text=problem_text,
+                kb_reference=kb_reference,
+                subject=subject,
+                use_reasoner=use_reasoner,
+                correction_mode=mode,
+                fixed_answer=fixed_answer,
+                rejected_answer=previous.get("answer", "") if mode == "resolve" else "",
+                correction_note=attempt_note,
+            )
+        except StageFailure as exc:
+            return failed_problem(exc.error, problem_text=problem_text, image_path=image_path)
+        except Exception as exc:
+            return failed_problem(
+                StageError(
+                    stage="solving",
+                    code="unexpected_solver_failure",
+                    user_message="答案生成失败，请重新生成此题。",
+                    retryable=False,
+                    detail=str(exc),
+                ),
+                problem_text=problem_text,
+                image_path=image_path,
+            )
+
+        # Parse and validate the three-section output contract.
+        solution = normalize_formula_delimiters(solution)
+        report("validating", "正在校验解析与公式格式")
+        parsed = _parse_solution(solution)
+        if not _is_valid_solution(solution, parsed):
+            try:
+                report("repairing", "正在修复解析格式")
+                repaired = repair_solution_format(
+                    problem_text=problem_text,
+                    invalid_output=solution,
+                    subject=subject,
+                    use_reasoner=use_reasoner,
+                    fixed_answer=fixed_answer,
+                )
+                solution = normalize_formula_delimiters(repaired)
+                parsed = _parse_solution(solution)
+            except StageFailure as exc:
+                return failed_problem(exc.error, problem_text=problem_text, image_path=image_path)
+            except Exception as exc:
+                return failed_problem(
+                    StageError(
+                        stage="validation",
+                        code="format_repair_failed",
+                        user_message="解析格式修复失败，请重新生成此题。",
+                        retryable=False,
+                        detail=str(exc),
+                    ),
+                    problem_text=problem_text,
+                    image_path=image_path,
+                )
+
+        if not _is_valid_solution(solution, parsed):
+            return failed_problem(
+                StageError(
+                    stage="validation",
+                    code="invalid_solution_contract",
+                    user_message="模型未返回完整的答案、分析和详解，请重新生成此题。",
+                    retryable=False,
+                    detail="Required solution sections are missing or contain failure placeholders.",
+                ),
+                problem_text=problem_text,
+                image_path=image_path,
+            )
+
+        answer, analysis, steps = normalize_solution_fields(*parsed)
+        if fixed_answer:
+            answer = fixed_answer
+        formulas_valid, formula_error = validate_solution_formulas(answer, analysis, steps)
+        if formulas_valid:
+            break
+    else:
+        return failed_problem(
+            StageError(
+                stage="validation",
+                code="invalid_formula_contract",
+                user_message="公式格式校验失败，请重新生成此题。",
+                retryable=True,
+                detail=formula_error,
+            ),
+            problem_text=problem_text,
+            image_path=image_path,
+        )
+
+    old_answer = previous.get("answer", "")
+    old_analysis = previous.get("analysis", "")
+    old_solution = previous.get("solution", "")
+    same_analysis = _normalized_visible_text(analysis) == _normalized_visible_text(old_analysis)
+    same_solution = _normalized_visible_text(steps) == _normalized_visible_text(old_solution)
+    if mode == "resolve" and old_answer and answers_equivalent(old_answer, answer):
+        return failed_problem(
+            StageError(
+                stage="validation",
+                code="answer_unchanged",
+                user_message="未能得到不同答案，请使用指定答案",
+                retryable=False,
+            ),
+            problem_text=problem_text,
+            image_path=image_path,
+        )
+    if mode == "rewrite" and same_analysis and same_solution:
+        return failed_problem(
+            StageError(
+                stage="validation",
+                code="explanation_unchanged",
+                user_message="未能生成不同解析，请稍后重试",
+                retryable=True,
+            ),
+            problem_text=problem_text,
+            image_path=image_path,
+        )
+    if (
+        mode == "specified_answer"
+        and old_answer
+        and answers_equivalent(old_answer, answer)
+        and same_analysis
+        and same_solution
+    ):
+        return failed_problem(
+            StageError(
+                stage="validation",
+                code="specified_result_unchanged",
+                user_message="未能生成不同解析，请稍后重试",
+                retryable=True,
+            ),
+            problem_text=problem_text,
+            image_path=image_path,
+        )
+
+    detected_diagram = (
+        previous.get("is_diagram", False)
+        if mode not in ("initial", "reidentify")
+        else is_diagram or bool(graph_desc) or extracted.get("text_length", 0) < 20
     )
 
-    # Parse LLM output into structured parts
-    answer, analysis, steps, knowledge = _parse_solution(solution)
-
     result = {
+        "status": "success",
+        "cached": False,
         "problem_text": problem_text,
         "image_path": image_path,
         "answer": answer,
         "analysis": analysis,
         "solution": steps,
-        "knowledge_points": knowledge,
-        "extraction_method": "mineru" if not is_diagram else "mineru+vlm",
+        "extraction_method": "vlm" if not detected_diagram else "vlm+diagram",
+        "is_diagram": detected_diagram,
         "has_formulas": extracted.get("has_formulas", False),
-        "search_sources": len(all_results),
         "kb_matches": len(kb_matches),
+        "correction_mode": mode,
     }
 
     # Cache the result for future instant recall
     cache_put(image_path, result, subject)
+    report("completed", {
+        "initial": "处理成功",
+        "reidentify": "重新识题完成",
+        "resolve": "重新解题成功",
+        "rewrite": "解析已重写",
+        "specified_answer": "已采用指定答案并生成解析",
+    }[mode])
     return result
 
 
@@ -181,20 +426,16 @@ def process_batch(
     return pdf_path
 
 
-def _parse_solution(solution_text: str) -> tuple[str, str, str, str]:
-    """Parse LLM output into answer, analysis, steps, and knowledge points."""
+def _parse_solution(solution_text: str) -> tuple[str, str, str]:
+    """Parse LLM output into the required answer, analysis, and solution fields."""
     import re
 
     answer = ""
     analysis = ""
     steps = ""
-    knowledge = ""
-
-    # Match four sections: 【答案】→【分析】→【详解】→【知识点】
-    answer_match = re.search(r'【答案】\s*(.*?)(?=【分析】|【详解】|【知识点】|$)', solution_text, re.DOTALL)
-    analysis_match = re.search(r'【分析】\s*(.*?)(?=【详解】|【知识点】|$)', solution_text, re.DOTALL)
-    steps_match = re.search(r'【详解】\s*(.*?)(?=【知识点】|$)', solution_text, re.DOTALL)
-    knowledge_match = re.search(r'【知识点】\s*(.*?)$', solution_text, re.DOTALL)
+    answer_match = re.search(r'【答案】\s*(.*?)(?=【分析】|【详解】|$)', solution_text, re.DOTALL)
+    analysis_match = re.search(r'【分析】\s*(.*?)(?=【详解】|$)', solution_text, re.DOTALL)
+    steps_match = re.search(r'【详解】\s*(.*?)$', solution_text, re.DOTALL)
 
     if answer_match:
         answer = answer_match.group(1).strip()
@@ -202,20 +443,16 @@ def _parse_solution(solution_text: str) -> tuple[str, str, str, str]:
         analysis = analysis_match.group(1).strip()
     if steps_match:
         steps = steps_match.group(1).strip()
-    if knowledge_match:
-        knowledge = knowledge_match.group(1).strip()
+    return answer, analysis, steps
 
-    # Backward compat: if old format with 【解析】
-    if not steps:
-        steps_match = re.search(r'【解析】\s*(.*?)(?=【知识点】|$)', solution_text, re.DOTALL)
-        if steps_match:
-            steps = steps_match.group(1).strip()
 
-    # If parsing failed, return raw text as steps
-    if not answer and not steps:
-        steps = solution_text.strip()
-
-    return answer, analysis, steps, knowledge
+def _is_valid_solution(solution_text: str, parsed: tuple[str, str, str]) -> bool:
+    """Validate that the model returned the complete three-section contract."""
+    answer, analysis, steps = parsed
+    if not answer or not analysis or not steps:
+        return False
+    forbidden = ("生成失败", "请稍后重试", "无法生成", "调用失败", "【知识点】")
+    return not any(marker in solution_text for marker in forbidden)
 
 
 def _extract_answer_from_steps(steps_text: str) -> str:

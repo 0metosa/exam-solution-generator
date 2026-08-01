@@ -5,6 +5,8 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+APP_VERSION = "1.0"
+
 # LLM Provider
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "deepseek")
 LLM_MODEL = os.getenv("LLM_MODEL", "deepseek-chat")
@@ -12,7 +14,12 @@ LLM_API_KEY = os.getenv("DEEPSEEK_API_KEY", "")
 LLM_BASE_URL = os.getenv("LLM_BASE_URL", "https://api.deepseek.com/v1")
 
 # Reasoner model for hard problems (自动升级)
-LLM_REASONER_MODEL = os.getenv("LLM_REASONER_MODEL", "deepseek-reasoner")
+# DeepSeek V4-Flash now handles both normal and complex reasoning requests.
+# Keep the fallback on the active model so a missing env var cannot resurrect
+# the retired ``deepseek-reasoner`` alias.
+LLM_REASONER_MODEL = os.getenv("LLM_REASONER_MODEL", "deepseek-v4-flash")
+if LLM_REASONER_MODEL in {"deepseek-reasoner", "deepseek-chat"}:
+    LLM_REASONER_MODEL = "deepseek-v4-flash"
 
 # VLM for diagram-heavy problems
 VLM_PROVIDER = os.getenv("VLM_PROVIDER", "alibaba")

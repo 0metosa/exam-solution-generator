@@ -26,8 +26,6 @@ def run_test(image_path: str, subject: str = "数学"):
     print(result["answer"][:500])
     print("\n📝 解析:")
     print(result["solution"][:1000])
-    print("\n📚 知识点:")
-    print(result["knowledge_points"])
     print(f"\n提取方法: {result.get('extraction_method', 'unknown')}")
     print("="*60)
     return result
@@ -39,9 +37,9 @@ def run_server():
     from backend.app.main import app
     
     print("="*60)
-    print("🚀 高中题目解析生成器 v0.3")
+    from backend.app.config import APP_VERSION, LLM_MODEL, VLM_MODEL
+    print(f"🚀 高中题目解析生成器 v{APP_VERSION}")
     print(f"   LaTeX: {'✅ 可用' if check_latex_available() else '⚠️ 未安装（将生成 .tex 文件）'}")
-    from backend.app.config import LLM_MODEL, VLM_MODEL
     print(f"   解题: {LLM_MODEL}")
     print(f"   提取: {VLM_MODEL}")
     print(f"   访问: http://localhost:8000")
